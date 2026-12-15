@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Technical notes and references](TECHNICAL.md)
 
-**Milestone 3 is complete.** Next is stereo PWM audio and gameplay testing. The first target is a cartridge-based 32X on an NTSC Genesis. Defer combined Sega CD and 32X titles until the cartridge path works. Keep the emulator in TypeScript throughout.
+**Milestone 4 is in progress.** The first gameplay checks pass. Check cartridge saves before expanding the game matrix. Stereo PWM and sustained performance testing are still open. The first target is a cartridge-based 32X on an NTSC Genesis. Defer combined Sega CD and 32X titles until the cartridge path works. Keep the emulator in TypeScript throughout.
 
 ## 0. Console and performance baseline
 
@@ -38,15 +38,22 @@
 
 ## 4. Audio and gameplay
 
+- [x] Implement signed SH-2 division and 68000-to-SH-2 FIFO transfers. Repeat the [Doom, Virtua Fighter and Virtua Racing Deluxe checks](TECHNICAL.md#gameplay-checks).
+- [ ] Connect [32X cartridge saves](TECHNICAL.md#cartridge-save-checks) to browser storage. Verify NBA Jam T.E. EEPROM across reset, eject and reload. Keep snapshot slots and quick saves disabled for 32X.
+- [ ] Map validated parallel SRAM through the adapter. Test the odd byte lane, write protection, overlapping ROM and both 68000 cartridge windows. Check Knuckles’ Chaotix when a cartridge is available.
 - [ ] Add stereo PWM, FIFO timing, interrupts and DMA requests to the existing mixer.
 - [ ] Exercise gameplay, input, pause, reset and cartridge changes with local titles. Record the region, observed checkpoint and first fault for each run.
-- [ ] Profile the combined system against the baseline and investigate audio dropouts and slow frames.
+- [x] Count SH-2 arithmetic, opcode fetches and DMA activity in [three gameplay samples](TECHNICAL.md#milestone-4-performance-candidates).
+- [ ] Benchmark idle peripheral checks, exact multiply and divide paths, and cached instruction fetches separately. Compare frame times, audio underruns and deterministic output against the existing core.
+- [ ] Test whether batching SH-2 instructions reduces scheduling overhead without changing shared bus timing. Keep instruction interleaving as the reference for any 16–32 cycle experiment.
 
-**Done when** a repeatable input sequence reaches interactive gameplay with synchronized video and sound. Report performance on the measured devices.
+**Done when** a repeatable input sequence reaches interactive gameplay with synchronized video and sound, and supported cartridge saves survive a fresh session. Report performance on the measured devices.
 
 ## 5. Preservation and release
 
 - [ ] Extend versioned snapshots to both SH-2s, shared memory, adapter, video, PWM and pending events. Test replay and rejection of incompatible saves.
+- [ ] Restore mapper and EEPROM protocol state while protecting newer battery data. Test interrupted writes, damaged saves and switching between cartridges in both browser builds.
+- [ ] Repeat gameplay and timing checks with PWM, save and reload. Check that scheduler and cache optimizations preserve interrupt order and replay results.
 - [ ] Check North American, Japanese and PAL timing and boot behavior. Document tested combinations and remaining gaps.
 - [ ] Verify the single-page app offline, check controller and save behavior after reload, and refresh the console screenshot to the README.
 

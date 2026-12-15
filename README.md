@@ -2,7 +2,7 @@
 
 A browser emulator for the Sega 32X, built in TypeScript on the Genesis core from [ts-GEN](https://github.com/ZeroGlitchX/ts-GEN/tree/2b64feeb1752153ba51002d123eac0e107260354). The goal is a self-contained HTML app with no WebAssembly or native emulator core.
 
-**Milestone 3 complete.** The preview runs Genesis cartridges and displays live 32X video after both SH-2 processors start. Packed pixel, direct color and run-length modes mix with the Genesis picture. [Video checks](docs/TECHNICAL.md#video-checks) cover an original animation and ten local cartridges. PWM audio and gameplay testing come next.
+**Milestone 4 in progress.** The preview runs Genesis cartridges and mixes live 32X video with the Genesis picture. [Video checks](docs/TECHNICAL.md#video-checks) cover all three bitmap modes. [Gameplay checks](docs/TECHNICAL.md#gameplay-checks) now reach the first room in Doom, the opening match in Virtua Fighter and a race in Virtua Racing Deluxe. Genesis sound works. The 32X PWM audio channels are still pending.
 
 [Milestones](docs/PLAN.md) · [Architecture and hardware manuals](docs/TECHNICAL.md) · [Performance baseline](docs/TECHNICAL.md#milestone-0-measurements)
 

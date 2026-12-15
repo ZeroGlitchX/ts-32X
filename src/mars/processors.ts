@@ -77,7 +77,7 @@ class ShSide implements ShBus {
         const command = (this.mask & 2) && this.adapter.command(this.slave);
         const level = this.pending & V_INT ? 12 : this.pending & H_INT ? 10 : command ? 8 : 0;
         this.devices.interrupt(this.cpu, level, this.next);
-        const clocks = this.devices.dma(this) ? 1 : this.cpu.step();
+        const clocks = this.devices.dma(this, this.adapter) ? 1 : this.cpu.step();
         this.waits += this.cost;
         this.next += clocks + this.cost;
     }
@@ -87,8 +87,13 @@ class ShSide implements ShBus {
         this.cost += this.pair.reserve(this.next + this.cost, size === 4 ? 2 : 1);
     }
 
+    private deviceTime(offset: number) {
+        this.cost += this.devices.waitForDivision(offset, this.next + this.cost);
+        return this.next + this.cost;
+    }
+
     read(address: number, size: Size, fetch = false): number {
-        if (address >= 0xfffffe00) return this.devices.read(address & 511, size, this.next);
+        if (address >= 0xfffffe00) return this.devices.read(address & 511, size, this.deviceTime(address & 511));
         if (address >>> 29 === 6) return get(this.devices.cache, address & 4095, size);
         if (address >= 0x40000000) return size === 1 ? 255 : size === 2 ? 65535 : 0xffffffff;
         const a = address & 0x1fffffff;
@@ -126,7 +131,15 @@ class ShSide implements ShBus {
             return size === 2 ? control : (a & 1 ? control & 255 : control >>> 8);
         }
         if ((a & ~1) === 0x4004) return size === 1 && !(a & 1) ? 0 : this.adapter.video.hReload;
-        if (a >= 0x4006 && a < 0x4012 || a >= 0x4030 && a < 0x403a) {
+        if ((a & ~1) === 0x4006) {
+            const control = this.adapter.shDreqControl;
+            return size === 2 ? control : (a & 1 ? control & 255 : control >>> 8);
+        }
+        if (a === 0x4012 && size === 2) {
+            this.access(size);
+            return this.adapter.readFifo();
+        }
+        if (a >= 0x4008 && a < 0x4012 || a >= 0x4030 && a < 0x403a) {
             return this.adapter.peek(0xa15100 + a - 0x4000, size === 1 ? 8 : 16) ?? 0;
         }
         const video = this.video(a);
@@ -140,7 +153,7 @@ class ShSide implements ShBus {
     }
 
     write(address: number, size: Size, value: number) {
-        if (address >= 0xfffffe00) return this.devices.write(address & 511, size, value, this.next);
+        if (address >= 0xfffffe00) return this.devices.write(address & 511, size, value, this.deviceTime(address & 511));
         if (address >>> 29 === 6) return put(this.devices.cache, address & 4095, size, value);
         const a = address & 0x1fffffff;
         if (address >>> 29 === 2) return this.devices.purge(a);

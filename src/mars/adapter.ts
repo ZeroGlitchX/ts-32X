@@ -10,6 +10,7 @@ import { SDRAM_SIZE } from "./header.js";
 
 const ADEN = 1, RES = 2, REN = 0x80, FM = 0x8000;
 const SYSTEM = 0xa15100;
+const DREQ = 6, LENGTH = 0x10, FIFO = 0x12, CPU_WRITE = 4;
 // From $A15100 through DREQ length. DMA execution belongs to the SH-2 controller.
 const REGISTER_MASKS = [FM | RES | ADEN, 3, 3, 7, 0xff, 0xfffe, 0xff, 0xffff, 0xfffc];
 const COMM = SYSTEM + 0x20;
@@ -40,6 +41,11 @@ export class MarsAdapter implements BootMemory {
     private readonly rom: DataView;
     private readonly system = new DataView(new ArrayBuffer(REGISTER_MASKS.length * 2));
 
+    // DREQ0 uses two four-word banks. Only release a bank after the fourth read.
+    private readonly fifo = new Uint16Array(8);
+    private fifoHead = 0;
+    private fifoCount = 0;
+    private fifoHigh = 0;
     private tick = 0;
 
     constructor(rom: Uint8Array, timing: Timing, firmware?: MarsFirmware, product?: string) {
@@ -74,6 +80,33 @@ export class MarsAdapter implements BootMemory {
     get hostVideo() { return this.enabled && !(this.system.getUint16(0) & FM); }
     get bank() { return this.system.getUint16(4); }
     get rv() { return !!(this.system.getUint16(6) & 1); }
+
+    private get fifoFull() { return this.fifoCount + (this.fifoHead & 3) === this.fifo.length; }
+
+    get dreq0() { return this.fifoCount >= 4 || (this.fifoHead & 3) !== 0; }
+
+    get shDreqControl() {
+        return this.system.getUint16(DREQ) | (this.fifoFull ? 0x8000 : 0) | (this.dreq0 ? 0 : 0x4000);
+    }
+
+    readFifo() {
+        if (!this.dreq0) return 0;
+        const value = this.fifo[this.fifoHead];
+        this.fifoHead = (this.fifoHead + 1) & 7;
+        this.fifoCount--;
+        return value;
+    }
+
+    private writeFifo(value: number) {
+        const control = this.system.getUint16(DREQ);
+        if (!(control & CPU_WRITE) || this.fifoFull) return;
+        this.fifo[(this.fifoHead + this.fifoCount) & 7] = value;
+        this.fifoCount++;
+        // The 68000 counts accepted words. A zero initial length means 65536 words.
+        const remaining = (this.system.getUint16(LENGTH) - 1) & 0xffff;
+        this.system.setUint16(LENGTH, remaining);
+        if (!remaining) this.system.setUint16(DREQ, control & ~CPU_WRITE);
+    }
 
     private offset(address: number): number | undefined {
         if (address < 0x400000 && (!this.enabled || this.rv)) return address;
@@ -129,8 +162,11 @@ export class MarsAdapter implements BootMemory {
             return (0x4d415253 >>> shift) & (width === 8 ? 0xff : 0xffff);
         }
         if (address >= SYSTEM && address < SYSTEM + this.system.byteLength) {
-            return read(this.system, address - SYSTEM, width);
+            const value = read(this.system, address - SYSTEM, width);
+            if (address === SYSTEM + DREQ + (width === 8 ? 1 : 0) && this.fifoFull) return value | 0x80;
+            return value;
         }
+        if ((address & ~1) === SYSTEM + FIFO) return 0; // Write-only from the host.
         if (address >= COMM && address < COMM + 16) return read(this.communication, address - COMM, width);
         if (address >= 0xa15130 && address < 0xa1513a) return read(this.pwm, address - 0xa15130, width);
         if (this.enabled && videoAddress(address)) {
@@ -174,7 +210,19 @@ export class MarsAdapter implements BootMemory {
             // REN is read-only. Once selected, keep the adapter mapped until power-off.
             const fixed = reg === 0 ? REN | (previous & ADEN) : 0;
             this.system.setUint16(reg, fixed | (next & REGISTER_MASKS[reg / 2]));
+            // An explicit stop discards partial data. Automatic completion leaves it for the SH-2.
+            if (reg === DREQ && (width === 16 || offset & 1) && !(next & CPU_WRITE)) {
+                this.fifoHead = this.fifoCount = this.fifoHigh = 0;
+            }
             if (!running && this.released) this.processors.release(this.tick);
+            return true;
+        }
+        if ((address & ~1) === SYSTEM + FIFO) {
+            if (width === 8 && !(address & 1)) this.fifoHigh = value << 8;
+            else {
+                this.writeFifo(width === 16 ? value : this.fifoHigh | (value & 255));
+                this.fifoHigh = 0;
+            }
             return true;
         }
         if (address >= COMM && address < COMM + 16) {
