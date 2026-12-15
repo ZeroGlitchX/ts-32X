@@ -1,6 +1,6 @@
 /** Schedules Z80 bus cycles, sound RAM, banked reads and bus ownership changes. */
 import type { State } from "./state.js";
-import type { CartridgeBoard } from "./boards.js";
+import { externalAddress, type BootMemory } from "./memory.js";
 import { Arbiter, M68K_TICK, Z80_TICK } from "./arbiter.js";
 import { psgPort, type Mixer } from "./mixer.js";
 import { videoPort, type Vdp } from "./vdp.js";
@@ -38,9 +38,9 @@ export class SoundBus implements Z80Bus {
     // A generator cannot be cloned. Recreate its position from the instruction's inputs.
     private origin?: { state: Z80["state"]; tStates: number; inputs: number[] };
 
-    constructor(private readonly rom: Uint8Array, private readonly work: Uint8Array,
+    constructor(private readonly memory: BootMemory, private readonly work: Uint8Array,
         private readonly trace?: (event: SoundEvent) => void, private readonly arbiter = new Arbiter(),
-        private readonly vdp?: Vdp, private readonly audio?: Mixer, private readonly board?: CartridgeBoard) {}
+        private readonly vdp?: Vdp, private readonly audio?: Mixer) {}
 
     get cpu() { return this.processor; }
     get hasBus() { return this.grantAt !== null; }
@@ -92,7 +92,7 @@ export class SoundBus implements Z80Bus {
             this.write(address, value!, end);
         } else if (kind === "read" || kind === "fetch") {
             if ((address & 0xe000) === 0x4000) this.audio?.sync(end);
-            data = this.read(address);
+            data = this.read(address, kind, end);
         } else if (kind === "input") data = this.input();
         else if (kind === "output") this.output();
         this.waiting += waitTicks / Z80_TICK;
@@ -176,13 +176,12 @@ export class SoundBus implements Z80Bus {
         if (this.hasBus && address < 0x8000) this.write(address, value, tick);
     }
 
-    read(address: number): number {
+    read(address: number, kind: "read" | "fetch" = "read", tick = this.next): number {
         if ((address & 0xe000) === 0x4000 && this.audio) return this.audio.status();
         if (address < 0x4000) return this.ram[address & 0x1fff];
         if (address >= 0x8000) {
             const mapped = (this.bank << 15) | (address & 0x7fff);
-            if (this.board?.readsMemory(mapped)) return this.board.read(mapped);
-            if (mapped < this.rom.length) return this.rom[mapped];
+            if (externalAddress(mapped)) return this.memory.read(mapped, 8, "z80", tick, kind) ?? 0xff;
         }
         return 0xff;
     }
@@ -196,7 +195,7 @@ export class SoundBus implements Z80Bus {
         } else if (address >= 0x8000) {
             const mapped = (this.bank << 15) | (address & 0x7fff);
             if (mapped >= 0xe00000) this.work[mapped & 0xffff] = value;
-            else this.board?.write(mapped, value, false);
+            else if (externalAddress(mapped)) this.memory.write(mapped, 8, value, "z80", tick);
         }
     }
 

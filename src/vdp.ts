@@ -24,6 +24,7 @@ export interface VideoEvent {
 }
 
 interface Hooks {
+    composeLine?(pixels: Uint8Array, row: number, width: Width, opaque: Uint8Array, tick: number): void;
     irq?(level: number): void;
     zIRQ?(on: boolean): void;
     memory?(address: number, tick: number): number;
@@ -80,7 +81,13 @@ export class Vdp {
     private pixels = new Uint8Array(0);
     frame?: VideoFrame;
 
-    constructor(private readonly hooks: Hooks = {}, private readonly timing: Timing = NTSC) {}
+    private readonly coverage?: Uint8Array;
+
+    constructor(private readonly hooks: Hooks = {}, private readonly timing: Timing = NTSC) {
+        if (hooks.composeLine) this.coverage = new Uint8Array(320);
+    }
+
+    private get pitch(): Width { return this.coverage ? 320 : this.width; }
 
     private lineAt(tick: number) { return Math.floor(tick / LINE_TICKS) % this.timing.lines; }
     private beam() { return counter(this.time, this.wide, this.interlace, this.timing, this.visible); }
@@ -120,8 +127,8 @@ export class Vdp {
         const y = this.line;
         if (y === this.visible) {
             this.frame = { number: (this.frame?.number ?? 0) + 1, tick: this.time,
-                width: this.width, height: this.height, pixels: this.pixels };
-            this.log("frame", this.width);
+                width: this.pitch, height: this.height, pixels: this.pixels };
+            this.log("frame", this.pitch);
         }
         if (y === this.visible + 1) {
             this.hooks.zIRQ?.(false);
@@ -143,16 +150,26 @@ export class Vdp {
             const mode = this.registers[12] & 6;
             this.field = (mode & 2) && mode === this.interlace ? this.field ^ 1 : 0;
             this.interlace = mode;
-            this.pixels = new Uint8Array(this.width * this.height * 4);
+            this.pixels = new Uint8Array(this.pitch * this.height * 4);
         }
         if (this.interlace === 6) {
-            // Deinterlace at the current scroll position to avoid combing in motion.
             // Only the active field may change sprite collision and overflow status.
-            this.renderer.render(this.pixels, this.width, this.line, this.enabled, this.field ^ 1);
-            this.flags |= this.renderer.render(this.pixels, this.width, this.line, this.enabled, this.field);
+            this.renderLine(this.field ^ 1);
+            this.flags |= this.renderLine(this.field);
         } else {
-            this.flags |= this.renderer.render(this.pixels, this.width, this.line, this.enabled);
+            this.flags |= this.renderLine();
         }
+    }
+
+    private renderLine(field?: number) {
+        const line = this.line;
+        const flags = this.renderer.render(this.pixels, this.width, line, this.enabled,
+            field, this.coverage, this.pitch);
+        if (this.coverage && this.hooks.composeLine) {
+            const row = field === undefined ? line : line * 2 + field;
+            this.hooks.composeLine(this.pixels, row, this.width, this.coverage, this.time);
+        }
+        return flags;
     }
 
     // A service slot is byte-wide for VRAM and word-wide for the other memories.

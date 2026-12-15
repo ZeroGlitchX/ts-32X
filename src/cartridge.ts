@@ -1,4 +1,5 @@
 /** Normalizes raw and interleaved ROMs, validates cartridge headers and computes a stable game identity. */
+import { readMarsHeader, type MarsHeader } from "./mars/header.js";
 import { hash } from "fast-sha256";
 
 export const ROM_WINDOW = 0x400000;
@@ -38,7 +39,8 @@ export interface CartridgeInfo {
     layout: "raw" | "smd";
     filename?: string;
     sizeBytes: number;
-    mapper: "linear" | "ssf2" | "svp";
+    mapper: "linear" | "ssf2" | "svp" | "32x";
+    mars?: MarsHeader;
     sha256: string;
     initialSSP: number;
     initialPC: number;
@@ -79,11 +81,14 @@ function normalize(bytes: Uint8Array, allowHeaderless: boolean): { layout: Cartr
     return { layout: "raw", rom: new Uint8Array(bytes) };
 }
 
+// Several cartridges append territory codes to the system field.
+const MARS = /^SEGA\s+32X(?:\s+[A-Z0-9 ]+)?$/;
+
 function readHeader(rom: Uint8Array, view: DataView): RomHeader | null {
     if (text(rom, 0x100, 4) !== "SEGA") return null;
     if (rom.length < 0x202) throw new Error("Truncated Sega header or missing program");
     const system = text(rom, 0x100, 16);
-    if (!/^SEGA\s+(GENESIS|MEGA\s*DRIVE)$/.test(system)) {
+    if (!MARS.test(system) && !/^SEGA\s+(GENESIS|MEGA\s*DRIVE)$/.test(system)) {
         throw new Error(`Unsupported cartridge system: ${system}`);
     }
     return {
@@ -109,8 +114,10 @@ export function parseCartridge(input: RomInput, options: LoadOptions = {}) {
     const { layout, rom } = normalize(bytes, options.allowHeaderless === true);
     const view = new DataView(rom.buffer, rom.byteOffset, rom.byteLength);
     const header = readHeader(rom, view);
-    const svp = !!header && rom[0x1c8] === 0x53 && rom[0x1c9] === 0x56; // SV in the notes field
-    const ssf2 = !!header && (/\bT-12056\b/.test(header.product) ||
+    const mars = header && MARS.test(header.system)
+        ? readMarsHeader(view, text(rom, 0x3c0, 16)) : undefined;
+    const svp = !mars && !!header && rom[0x1c8] === 0x53 && rom[0x1c9] === 0x56; // SV in the notes field
+    const ssf2 = !mars && !!header && (/\bT-12056\b/.test(header.product) ||
         /^SUPER STREET FIGHTER\s*(2|II)\b/i.test(header.domesticTitle));
     if (svp && rom.length !== 0x200000) throw new Error("Expected a 2 MiB SVP cartridge");
     if (ssf2 && rom.length !== SSF2_SIZE) throw new Error("Super Street Fighter II requires a complete 5 MiB image");
@@ -140,9 +147,11 @@ export function parseCartridge(input: RomInput, options: LoadOptions = {}) {
     }
 
     const info: CartridgeInfo = {
-        filename: options.filename, layout, sizeBytes: rom.length, mapper: svp ? "svp" : ssf2 ? "ssf2" : "linear",
+        filename: options.filename, layout, sizeBytes: rom.length,
+        mapper: mars ? "32x" : svp ? "svp" : ssf2 ? "ssf2" : "linear",
         sha256: Array.from(hash(rom), b => b.toString(16).padStart(2, "0")).join(""),
         initialSSP, initialPC, header, calculatedChecksum, warnings
     };
+    if (mars) info.mars = mars;
     return { rom, info };
 }

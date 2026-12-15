@@ -6,11 +6,15 @@ import { createBrowserHost } from "./browser.js";
 import { editing, errorMessage, find } from "./dom.js";
 import { controls } from "./gamepads.js";
 import type { Button, Pad } from "./io.js";
+import { hex } from "./bus.js";
+import type { MarsFirmware } from "./mars/boot.js";
+import { startupSlices, type Handshake } from "./mars/startup.js";
 import { Genesis } from "./genesis.js";
 
 interface Session {
     machine: Genesis;
     bytes: ArrayBuffer;
+    firmware?: MarsFirmware;
 }
 let session: Session | undefined;
 
@@ -97,7 +101,14 @@ function report(message: string) {
     error.hidden = false;
 }
 
-function showScreen(state: "idle" | "running" | "paused" | "fault") {
+const screens = {
+    idle: ["Idle", "Insert cartridge", "Drop a .32x, .md, .bin or .smd file"],
+    paused: ["Paused", "Paused", "Tap to resume"],
+    fault: ["Stopped", "Game stopped", "Reset or load a different ROM"],
+    running: ["Playing", "", ""]
+} as const;
+
+function showScreen(state: keyof typeof screens) {
     host.stop();
     releaseAll();
     const idle = state === "idle", paused = state === "paused", stopped = state === "fault";
@@ -106,11 +117,11 @@ function showScreen(state: "idle" | "running" | "paused" | "fault") {
     display.hidden = idle;
     const overlay = find("#open-screen");
     overlay.hidden = state === "running";
-    overlay.setAttribute("aria-label", paused ? "Resume game" : "Choose a Genesis ROM");
-    find("#info-status").textContent = idle ? "Idle" : paused ? "Paused" : stopped ? "Stopped" : "Playing";
-    find("#prompt").textContent = paused ? "Paused" : stopped ? "Game stopped" : "Insert cartridge";
-    find("#hint").textContent = paused ? "Tap to resume" : stopped ? "Reset or load a different ROM" :
-        "Click or drop a .md, .bin or .smd file";
+    overlay.setAttribute("aria-label", paused ? "Resume game" : "Choose a Genesis or 32X ROM");
+    const [status, prompt, hint] = screens[state];
+    find("#info-status").textContent = status;
+    find("#prompt").textContent = prompt;
+    find("#hint").textContent = hint;
     find("#pause-btn span").textContent = paused ? "Resume" : "Pause";
     pause.disabled = idle || stopped;
     reset.disabled = eject.hidden = idle;
@@ -123,41 +134,85 @@ function showScreen(state: "idle" | "running" | "paused" | "fault") {
     }
 }
 
-function start(candidate: Genesis, bytes: ArrayBuffer) {
-    // Boot through the first frame before retiring the current cartridge.
+async function start(candidate: Genesis, bytes: ArrayBuffer, token: number, firmware?: MarsFirmware) {
+    // Validate startup before retiring a running cartridge or changing its progress controls.
     const pad = controllers.forCartridge(candidate.cartridge.header?.product);
     candidate.bus.io.setSixButton(1, pad.buttons === "6");
-    const battery = progress.prepare(candidate);
+    let boot: Handshake | undefined;
+    if (candidate.adapter) {
+        const probe = startupSlices(candidate);
+        const status = find("#info-status");
+        status.textContent = "Testing";
+        try {
+            let slice = probe.next();
+            while (!slice.done) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+                if (token !== selection) probe.throw(new Error("Selection changed"));
+                slice = probe.next();
+            }
+            boot = slice.value;
+        } finally {
+            if (token === selection) {
+                status.textContent = screens[document.body.dataset.state as keyof typeof screens][0];
+            }
+        }
+    }
+    if (boot) progress.flush();
+    const battery = boot ? undefined : progress.prepare(candidate);
     candidate.runFrame();
     candidate.audio.drain();
-    session = { machine: candidate, bytes };
+    session = { machine: candidate, bytes, firmware };
     progress.attach(battery);
     controllers.applyLayout(pad);
     host.draw(candidate.vdp.frame);
     showScreen("running");
+    return boot;
 }
 
-async function selectROM(file: File) {
+async function selectROM(files: File[]) {
+    // A single cartridge uses the built-in reset programs. Optionally accept an
+    // entire local firmware set alongside it, independent of the filenames.
     const token = ++selection;
-    const match = file.name.match(/^(.+)\.(md|bin|smd)$/i);
-    if (!match || !file.size) return report("Choose a non-empty .md, .bin or .smd file.");
+    find("#info-status").textContent = screens[document.body.dataset.state as keyof typeof screens][0];
+    const [vectors, slave, master, cartridge] = files.sort((a, b) => a.size - b.size);
+    if (files.length !== 1 && (files.length !== 4 || vectors.size !== 256 ||
+        slave.size !== 1024 || master.size !== 2048)) {
+        return report("Choose one cartridge, optionally with all three 32X BIOS files.");
+    }
+    const file = cartridge ?? vectors;
+    const match = file.name.match(/^(.+)\.(32x|md|bin|smd)$/i);
+    if (!match || !file.size) return report("Choose a non-empty .32x, .md, .bin or .smd file.");
     host.unlock();
     try {
         checkCartridgeSize(file.size);
         const bytes = await file.arrayBuffer();
+        const firmware = cartridge ? {
+            vectors: new Uint8Array(await vectors.arrayBuffer()),
+            master: new Uint8Array(await master.arrayBuffer()),
+            slave: new Uint8Array(await slave.arrayBuffer())
+        } : undefined;
         if (selection !== token) return;
-        const candidate = new Genesis(bytes, { filename: file.name, sampleRate: host.sampleRate });
-        start(candidate, bytes);
+        const candidate = new Genesis(bytes, { filename: file.name, sampleRate: host.sampleRate, firmware });
+        const boot = await start(candidate, bytes, token, firmware);
+        if (selection !== token) return;
         find("#info-title").textContent = match[1];
         find("#info-title").title = file.name;
         const { layout, sizeBytes, warnings } = candidate.cartridge;
         const metadata = find("#metadata");
-        const format = layout === "smd" ? "SMD" : match[2].toUpperCase();
-        const size = document.createElement("span");
-        size.className = "rom-size";
-        size.textContent = " · " + Math.ceil(sizeBytes / 1024) + " KiB";
-        metadata.replaceChildren(format, size, " · " + candidate.timing.standard);
-        metadata.title = warnings.join(" · ");
+        const standard = candidate.timing.standard;
+        if (boot) {
+            metadata.textContent = "32X · " + standard;
+            metadata.title = [firmware ? "Local BIOS" : "Built-in startup",
+                "68000 read M_OK and S_OK at " + hex(boot.pc, 6) + " by tick " + boot.tick,
+                "Master " + hex(boot.master, 8), "Slave " + hex(boot.slave, 8), ...warnings].join(" · ");
+        } else {
+            const format = layout === "smd" ? "SMD" : match[2].toLowerCase() === "bin" ? "BIN" : "MD";
+            const size = document.createElement("span");
+            size.className = "rom-size";
+            size.textContent = " · " + Math.ceil(sizeBytes / 1024) + " KiB";
+            metadata.replaceChildren(format, size, " · " + standard);
+            metadata.title = warnings.join(" · ");
+        }
     } catch (cause) {
         if (selection !== token) return;
         report("Could not load this cartridge. " + errorMessage(cause));
@@ -170,7 +225,7 @@ find("#open-screen").addEventListener("click", () => {
 });
 find("#load-rom").addEventListener("click", () => picker.click());
 picker.addEventListener("change", () => {
-    if (picker.files?.length) selectROM(picker.files[0]);
+    if (picker.files?.length) selectROM(Array.from(picker.files));
     picker.value = "";
 });
 window.addEventListener("dragover", event => {
@@ -184,8 +239,8 @@ window.addEventListener("dragleave", event => {
 window.addEventListener("drop", event => {
     event.preventDefault();
     document.body.classList.remove("dragging");
-    const file = event.dataTransfer?.files[0];
-    if (file) selectROM(file);
+    const files = event.dataTransfer?.files;
+    if (files?.length) selectROM(Array.from(files));
 });
 eject.addEventListener("click", () => {
     selection++;
@@ -204,12 +259,14 @@ eject.addEventListener("click", () => {
 pause.addEventListener("click", () => {
     showScreen(document.body.dataset.state === "paused" ? "running" : "paused");
 });
-reset.addEventListener("click", () => {
-    selection++;
+reset.addEventListener("click", async () => {
+    const token = ++selection;
     try {
-        if (session) start(new Genesis(session.bytes, { sampleRate: host.sampleRate }), session.bytes);
+        if (!session) return;
+        const { bytes, firmware } = session;
+        await start(new Genesis(bytes, { sampleRate: host.sampleRate, firmware }), bytes, token, firmware);
     } catch (cause) {
-        report(errorMessage(cause));
+        if (selection === token) report(errorMessage(cause));
     }
 });
 

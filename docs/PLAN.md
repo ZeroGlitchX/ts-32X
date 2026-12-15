@@ -2,38 +2,39 @@
 
 [README](../README.md) · [Technical notes and references](TECHNICAL.md)
 
-**Starting point** — A working Genesis emulator in its own repository. The first target is a cartridge-based 32X on an NTSC Genesis. Defer combined Sega CD and 32X titles until the cartridge path works. Keep the emulator in TypeScript throughout.
+**Milestone 3 is complete.** Next is stereo PWM audio and gameplay testing. The first target is a cartridge-based 32X on an NTSC Genesis. Defer combined Sega CD and 32X titles until the cartridge path works. Keep the emulator in TypeScript throughout.
 
 ## 0. Console and performance baseline
 
 - [x] Separate the repository, local media, browser storage and build output from ts-GEN.
-- [ ] Give the console a 32X identity and original standby image. Keep Gamepad setup, touch and keyboard feedback, persistent filters, volume, mute and eject.
-- [ ] Record the browser, hardware, frame times and audio underruns for a repeatable Genesis program. Check desktop and phone layouts.
+- [x] Give the console a 32X identity and original standby image. Keep Gamepad setup, touch and keyboard feedback, persistent filters, volume, mute and eject.
+- [x] Record the browser, hardware, frame times and audio underruns for a repeatable Genesis program. Check desktop and phone layouts.
 
-**Done when** the same input produces the same Genesis frames before and after the visual changes, with a performance baseline for the extra processors.
+**Verified** — The [console preview](console.png) and offline build passed layout checks at 14 viewport sizes with both pad types. Browser tests covered keyboard highlights, simulated multi-touch and USB controller input, remapping, persistent settings, save and load, pause, reset and eject. The [Genesis replay and performance measurements](TECHNICAL.md#milestone-0-measurements) matched all 121 reference frames and recorded no audio queue underruns.
 
 ## 1. Cartridge and adapter
 
-- [ ] Recognize 32X images, check their headers and ranges, and report missing or invalid boot data before replacing a running session.
-- [ ] Implement the 68000 view of the adapter, cartridge mapping, reset controls, communication registers and shared memory. Keep Genesis cartridges on their existing path.
-- [ ] Use a generated program to check the reset map, enable the adapter and reach the wait for the SH-2 pair.
+- [x] Separate machine assembly and external memory using the ts-SCD interfaces.
+- [x] Recognize 32X images, check their headers and ranges, and report missing or invalid boot data before replacing a running session.
+- [x] Implement the 68000 view of the adapter, cartridge mapping, reset controls, communication registers and shared memory. Keep Genesis cartridges on their existing path.
+- [x] Use a generated program to check the reset map, enable the adapter and reach the wait for the SH-2 pair.
 
-**Done when** the 68000 reaches a documented startup checkpoint and reset repeats its bus trace.
+**Verified** — The generated program and ten local cartridges reached [repeatable communication polls](TECHNICAL.md#reproducing-the-checkpoint). At that milestone the 68000 stopped at the first stable wait for the SH-2 pair.
 
 ## 2. SH-2 processors and startup
 
-- [ ] Build one SH-2 interpreter and test instruction results, delay slots, exceptions, interrupts and cycle accounting. Instantiate it twice with independent state.
-- [ ] Run both processors on the Genesis timeline. Model shared access, caches, timers and DMA as the startup and timing tests require.
-- [ ] Have each processor write a different response to the 68000. Compare execution cost against milestone 0 before adding graphics.
+- [x] Build one SH-2 interpreter and test instruction results, delay slots, exceptions, interrupts and cycle accounting. Instantiate it twice with independent state.
+- [x] Run both processors on the Genesis timeline. Model shared access, caches, timers and DMA as the startup and timing tests require.
+- [x] Have each processor write a different response to the 68000. Compare execution cost against milestone 0 before adding graphics.
 
-**Done when** both replies arrive deterministically across cold boot and reset, without a hard-coded boot response.
+**Verified** — All ten local cartridges passed [both startup paths](TECHNICAL.md#reproducing-the-checkpoint) on cold boot and reset. Each SH-2 ran its own instructions, wrote its reply and fetched the cartridge entry point. A generated program also returned different answers to changing 68000 inputs. The [timing comparison](TECHNICAL.md#milestone-2-measurements) covers the Genesis replay and the cost of running both SH-2s before video.
 
 ## 3. Video
 
-- [ ] Implement line tables, palette and direct color, packed pixels, run-length decoding, fill and buffer selection.
-- [ ] Compose the Genesis and 32X layers using their priority and transparency rules. Check blanking, interrupts and buffer swaps.
+- [x] Implement line tables, palette and direct color, packed pixels, run-length decoding, fill and buffer selection.
+- [x] Compose the Genesis and 32X layers using their priority and transparency rules. Check blanking, interrupts and buffer swaps.
 
-**Done when** a test pattern exercises all three modes and a moving foreground crosses the Genesis layer with correct priority.
+**Verified** — [Sunset Gate](TECHNICAL.md#video-checks) produces identical frame hashes for a 16-frame loop encoded in all three modes. A two-color 32X tracer passes both in front of and behind Genesis tiles. Ten local cartridges produced changing output within 300 frames. This is a video checkpoint. Milestone 4 will check input, sound and playability.
 
 ## 4. Audio and gameplay
 
@@ -47,6 +48,6 @@
 
 - [ ] Extend versioned snapshots to both SH-2s, shared memory, adapter, video, PWM and pending events. Test replay and rejection of incompatible saves.
 - [ ] Check North American, Japanese and PAL timing and boot behavior. Document tested combinations and remaining gaps.
-- [ ] Verify the single-page app offline, check controller and save behavior after reload, and add a current console screenshot to the README.
+- [ ] Verify the single-page app offline, check controller and save behavior after reload, and refresh the console screenshot to the README.
 
 **Done when** the release candidate matches the tested preview and contains no cartridges, firmware or user data.

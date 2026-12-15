@@ -5,27 +5,27 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#e7e8eb">
     <title>ts-32X · Sega 32X (Genesis core)</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1' y='1' width='30' height='30' rx='5' fill='%23212328'/%3E%3Cpath fill='%231963ce' d='M5 5h22v14H5z'/%3E%3Cpath fill='%23ff3845' d='M7 15L25 7l-7 10-4-4z'/%3E%3Cpath stroke='white' stroke-width='2' d='M5 25h8m-4-4v8m10-3h2m1-1h2m1-1h2'/%3E%3C/svg%3E">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231d1e24'/%3E%3Cpath fill='%23ffc32a' d='M5 6h9l4 6 5-6h7L20 16l7 10h-9l-4-6-6 6H1l11-11z'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="styles.css">
     <script defer src="dist/app.js"></script>
 </head>
 <body>
     <main class="station">
-        <section class="handheld" aria-label="Sega Genesis console">
+        <section class="handheld" aria-label="Sega 32X console">
             <div class="housing" aria-hidden="true">
                 <span class="power">Power</span>
                 <div class="vents"></div>
-                <span class="bits">16-BIT</span>
+                <span class="bits">32-BIT</span>
             </div>
 
             <div class="bezel">
                 <div class="screen" data-display="pixel" tabindex="-1" role="group" aria-label="Genesis display">
-                    <img src="assets/standby.png" width="320" height="224" alt="Pixel art of a red starfighter climbing above the blue curve of a planet at sunrise" draggable="false">
+                    <img src="assets/standby.png" width="320" height="224" alt="A yellow race car rounds a canyon bend at sunset in pixel art" draggable="false">
                     <span id="state-status" role="status"></span>
                     <canvas width="320" height="224" aria-label="Genesis video output" hidden></canvas>
-                    <button id="open-screen" aria-label="Choose a Genesis ROM">
+                    <button id="open-screen" aria-label="Choose a Genesis or 32X ROM">
                         <span id="prompt">Insert cartridge</span>
-                        <span id="hint">Click or drop a .md, .bin or .smd file</span>
+                        <span id="hint">Drop a .32x, .md, .bin or .smd file</span>
                     </button>
                 </div>
                 <div class="nameplate" aria-hidden="true">
@@ -37,21 +37,21 @@
                         <use href="#letters"/>
                     </svg>
                     <div class="stripes"></div>
-                    <svg class="wordmark" viewBox="0 0 230 29" fill="none">
+                    <svg class="wordmark" viewBox="0 0 158 42">
                         <defs>
                             <linearGradient id="chrome" x1="0" y1="0" x2="0" y2="1">
-                                <stop stop-color="#fff"/><stop offset=".48" stop-color="#dfe1e6"/>
-                                <stop offset=".49" stop-color="#abadb5"/><stop offset="1" stop-color="#f6f6f8"/>
+                                <stop stop-color="#fff"/><stop offset=".47" stop-color="#e4e5ed"/>
+                                <stop offset=".48" stop-color="#9295a5"/><stop offset="1" stop-color="#fff"/>
+                            </linearGradient>
+                            <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+                                <stop stop-color="#fff4aa"/><stop offset=".45" stop-color="#ffcf25"/>
+                                <stop offset=".46" stop-color="#ee8701"/><stop offset="1" stop-color="#ffdf42"/>
                             </linearGradient>
                         </defs>
-                        <g transform="translate(5 0) skewX(-9)" fill="url(#chrome)">
-                            <path d="M32 1H12A12 12 0 0 0 0 13v3a12 12 0 0 0 12 12h20V12H15v5h10v5H13a7.5 7.5 0 1 1 0-15h19Z"/>
-                            <path id="E" d="M66 1H37v27h29v-6H44v-5h20v-5H44V7h22Z"/>
-                            <path d="M71 28V1h8l18 18V1h7v27h-8L78 10v18Z"/>
-                            <use href="#E" x="72"/>
-                            <path id="S" d="M174 1h-23a8 8 0 0 0 0 16h15a2.5 2.5 0 0 1 0 5h-22v6h23a8 8 0 0 0 0-16h-15a2.5 2.5 0 0 1 0-5h22Z"/>
-                            <path d="M180 1h7v27h-7Z"/>
-                            <use href="#S" x="49"/>
+                        <g transform="translate(10 0) skewX(-13)" fill="url(#chrome)">
+                            <path d="M1 5h33q10 0 10 9 0 5-6 7 6 2 6 7 0 9-10 9H0v-8h29q3 0 3-2.5T29 24H10v-6h19q3 0 3-2.5T29 13H1Z"/>
+                            <path d="M48 5h32q11 0 11 10 0 10-11 10H63q-4 0-4 4h31v8H47v-8q0-11 12-11h17q3 0 3-2.5T76 13H48Z"/>
+                            <path fill="url(#gold)" d="M87 1h20l12 12 12-12h17l-22 20 22 20h-21l-11-12-13 12H86l23-20Z"/>
                         </g>
                     </svg>
                 </div>
@@ -97,11 +97,13 @@
                 <svg class="cart" viewBox="0 0 42 42" aria-hidden="true">
                     <path d="M4 4h34l3 3v22l-3 3v6H4v-6l-3-3V7Z" fill="#292b33" stroke="#14161c"/>
                     <path d="M5 6h32v22H5z" fill="#42444d"/>
-                    <path d="M8 6h26v20H8z" fill="#111323"/>
-                    <path d="M8 6h26v5H8z" fill="#e32435"/>
-                    <path d="M11 8h13m1 0h2" stroke="white"/>
-                    <path d="M8 23l9-6 9 5 8-6v10H8z" fill="#3275c8"/>
-                    <path d="M12 22l19-9-6 8-5-2z" fill="#ff5340"/>
+                    <path d="M8 6h26v20H8z" fill="#191633"/>
+                    <path d="M8 6h26v5H8z" fill="#fbb812"/>
+                    <path d="M10 7h2l-1 3H9zm3 0h2l-1 3h-2z" fill="#151421"/>
+                    <path d="M8 18l6-4 4 2 5-4 3 2 8-2v9H8z" fill="#ab3741"/>
+                    <path d="M10 21l6-2 4-3h7l4 4v3H10z" fill="#ffbf00"/>
+                    <path d="M18 19l3-2h5l2 2z" fill="#283664"/>
+                    <path d="M13 22h4v3h-4zm12 0h4v3h-4z" fill="#080912"/>
                     <path d="M2 12h3m-3 3h3m-3 3h3m32-6h3m-3 3h3m-3 3h3M5 31h32" stroke="#636570"/>
                     <path d="M10 38v-3h22v3" fill="#c29e62"/>
                 </svg>
@@ -115,7 +117,7 @@
                 </button>
             </div>
             <div class="transport">
-                <input type="file" id="rom-file" accept=".md,.bin,.smd" hidden>
+                <input type="file" id="rom-file" multiple accept=".32x,.md,.bin,.smd" hidden>
                 <button id="load-rom">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5a1 1 0 0 1 1-1h5l2.5 3H19a1 1 0 0 1 1 1v2M3 19l3-9h16l-3 9z"/></svg>
                     Load ROM

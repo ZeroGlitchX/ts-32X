@@ -2,9 +2,9 @@
 import type { State } from "./state.js";
 // Acclaim serial cartridge boards. The RA header alone doesn't identify the wiring.
 export function acclaimBoard(product = ""): AcclaimBoard | undefined {
-    const serial = product.match(/\bT-\d+\b/)?.[0];
+    const serial = product.match(/\bT-\d+B?\b/)?.[0];
     if (serial === "T-081326" || serial === "T-81033") return new AcclaimBoard("16M");
-    if (serial === "T-81406") return new AcclaimBoard("32M");
+    if (serial === "T-81406" || serial === "T-8104B") return new AcclaimBoard("32M");
     return undefined;
 }
 

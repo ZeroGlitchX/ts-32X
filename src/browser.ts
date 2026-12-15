@@ -1,4 +1,5 @@
 /** Paces the emulator and presents video and stereo audio in the browser. */
+import { LINE_TICKS } from "./videoTiming.js";
 import type { Genesis } from "./genesis.js";
 import type { VideoFrame } from "./vdp.js";
 
@@ -71,10 +72,13 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
     }
 
     function play(machine: Genesis) {
+        // Bound dual-CPU catch-up to roughly one frame on slower hosts.
+        const maxSlice = machine.adapter ?
+            1.1 * 1000 * machine.timing.lines * LINE_TICKS / machine.timing.masterHz : 65;
         let lastTick = performance.now();
         function animate(now: number) {
             // Use elapsed time across refresh rates, with bounded recovery after a host stall.
-            const elapsed = Math.max(0, Math.min(65, now - lastTick));
+            const elapsed = Math.max(0, Math.min(maxSlice, now - lastTick));
             lastTick = now;
             try {
                 const previous = machine.vdp.frame;

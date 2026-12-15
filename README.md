@@ -2,9 +2,11 @@
 
 A browser emulator for the Sega 32X, built in TypeScript on the Genesis core from [ts-GEN](https://github.com/ZeroGlitchX/ts-GEN/tree/2b64feeb1752153ba51002d123eac0e107260354). The goal is a self-contained HTML app with no WebAssembly or native emulator core.
 
-**Current status — Genesis baseline.** The preview runs Genesis cartridges (`.md`, `.bin` and `.smd`). **32X cartridges are not playable yet.** The first integrated boot test will use a small program to check that both SH-2 processors can communicate with the Genesis.
+**Milestone 3 complete.** The preview runs Genesis cartridges and displays live 32X video after both SH-2 processors start. Packed pixel, direct color and run-length modes mix with the Genesis picture. [Video checks](docs/TECHNICAL.md#video-checks) cover an original animation and ten local cartridges. PWM audio and gameplay testing come next.
 
-[Milestones](docs/PLAN.md) · [Architecture and hardware manuals](docs/TECHNICAL.md)
+[Milestones](docs/PLAN.md) · [Architecture and hardware manuals](docs/TECHNICAL.md) · [Performance baseline](docs/TECHNICAL.md#milestone-0-measurements)
+
+![ts-32X with the canyon racing standby screen, six-button deck and emulator controls](docs/console.png)
 
 ## Run the preview
 
@@ -16,9 +18,18 @@ npm run typecheck
 npm run build
 ```
 
-Open [index.html](index.html) in a browser. Choose a Genesis cartridge or drop it on the display. Rebuild after changing the TypeScript source.
+Open [index.html](index.html) in a browser. Choose a file or drop it on the display. Rebuild after changing the TypeScript source.
 
-The inherited console includes three- and six-button controls, Gamepad setup, Pixel / Smooth / CRT filters, volume, mute, eject and save slots. This app keeps its own browser preferences, cartridge memory and save slots, separate from ts-GEN.
+- **Genesis** — Load a `.md`, `.bin` or `.smd` cartridge to play.
+- **32X** — Load a `.32x` cartridge to start the machine. The loader also recognizes 32X headers in the other supported formats. Startup now continues directly into video. Some cartridges take several seconds to draw their first picture. Hover over the cartridge details to see the boot method and both SH-2 entry points.
+
+The console includes three- and six-button controls, Gamepad setup, Pixel / Smooth / CRT filters, volume, mute, pause, reset and eject. Browser settings and Genesis saves stay separate from ts-GEN. Save slots remain disabled for 32X cartridges. 32X cartridge memory is temporary and resets with the session.
+
+## Optional 32X BIOS files
+
+Loading a cartridge by itself uses original [SH-2 startup programs](src/mars/boot.ts) included in the emulator. To run your own BIOS dumps, select or drop **four files together**. Include the cartridge, the 256-byte 68000 vector ROM, the 2,048-byte master SH-2 BIOS and the 1,024-byte slave SH-2 BIOS. The app checks sizes and reset vectors. BIOS execution takes longer while the processors initialize memory and check the cartridge.
+
+The BIOS files stay in memory for that session, including Reset. Eject or load another cartridge to clear them. The app never uploads them or saves them in browser storage.
 
 ## Local files
 

@@ -1,52 +1,35 @@
-/** Boots cartridges, advances the emulated machine and manages atomic save state replacement. */
-import { State } from "./state.js";
-import { cartridgeBoard } from "./boards.js";
-import { M68K_TICK, type Transfer } from "./arbiter.js";
-import { MainBus, type BusAccess } from "./bus.js";
-import { parseCartridge, ROM_WINDOW, type LoadOptions, type RomInput } from "./cartridge.js";
-import { M68k, type Instruction } from "./m68k.js";
+/** Assembles a Genesis or 32X cartridge session and manages Genesis battery data and snapshots. */
+import { parseCartridge, type LoadOptions, type RomInput } from "./cartridge.js";
+import { CartridgeMemory } from "./cartridgeMemory.js";
+import type { MarsFirmware } from "./mars/boot.js";
+import { MarsAdapter } from "./mars/adapter.js";
+import { Machine, type Hooks } from "./machine.js";
 import { selectTiming, type Region, type Timing } from "./region.js";
-import type { VideoEvent, VideoFrame } from "./vdp.js";
-import type { SoundEvent } from "./soundBus.js";
+import { State } from "./state.js";
 
-export type Trace = (event: BusAccess | Instruction) => void;
+export type { Trace } from "./machine.js";
 
 interface BootOptions extends LoadOptions {
     region?: Region;
+    firmware?: MarsFirmware;
 }
 
-interface Hooks {
-    sampleRate?: number;
-    trace?: Trace;
-    videoTrace?: (event: VideoEvent) => void;
-    soundTrace?: (event: SoundEvent) => void;
-    transferTrace?: (transfer: Transfer) => void;
+function assemble(image: ReturnType<typeof parseCartridge>, timing: Timing, hooks: Hooks, state?: State, firmware?: MarsFirmware) {
+    if (firmware && !image.info.mars) throw new Error("32X firmware requires a 32X cartridge");
+    const adapter = image.info.mars ? new MarsAdapter(image.rom, timing, firmware, image.info.header?.product) : undefined;
+    const memory = adapter ?? new CartridgeMemory(image.info, image.rom);
+    const core = new Machine({ timing, memory }, hooks, state);
+    return { image, adapter, memory, core };
 }
 
 function boot(input: RomInput, options: BootOptions, hooks: Hooks) {
     const image = parseCartridge(input, options);
-    const machine = assemble(image, selectTiming(image.info.header?.region, options.region), hooks);
-    machine.bus.runCPU(machine.cpu, true);
-    return machine;
+    return assemble(image, selectTiming(image.info.header?.region, options.region), hooks, undefined, options.firmware);
 }
 
-function assemble(image: ReturnType<typeof parseCartridge>, timing: Timing,
-    { trace, soundTrace, transferTrace, videoTrace, sampleRate }: Hooks) {
-    const { rom, info } = image;
-    const board = cartridgeBoard(info, rom);
-    // Only the cartridge decoder can see physical pages beyond the CPU window.
-    const romWindow = rom.subarray(0, ROM_WINDOW);
-    const bus: MainBus = new MainBus(romWindow, trace, () => cpu.clocks * M68K_TICK, soundTrace, transferTrace,
-        videoTrace, level => cpu.setIRQ(level), sampleRate, board, timing);
-    const cpu = new M68k(bus, trace);
-    return { image, info, cpu, bus, timing, board };
-}
-
-/** One direct-boot machine. The host owns file I/O and any trace storage. */
+/** Cartridge entry point. The host owns file I/O and any trace storage. */
 export class Genesis {
     private machine: ReturnType<typeof boot>;
-    private target = 0;
-    private fraction = 0;
     private readonly hooks: Hooks;
 
     constructor(input: RomInput, options: BootOptions & Hooks = {}) {
@@ -55,18 +38,24 @@ export class Genesis {
         this.machine = boot(input, options, this.hooks);
     }
 
-    get cartridge() { return this.machine.info; }
-    get timing() { return this.machine.timing; }
-    get cpu() { return this.machine.cpu; }
-    get bus() { return this.machine.bus; }
-    get audio() { return this.bus.audio; }
-    get vdp() { return this.bus.vdp; }
-    get masterTicks() { return this.cpu.clocks * M68K_TICK; }
+    get cartridge() { return this.machine.image.info; }
+    get adapter() { return this.machine.adapter; }
+    get timing() { return this.machine.core.timing; }
+    get cpu() { return this.machine.core.cpu; }
+    get bus() { return this.machine.core.bus; }
+    get audio() { return this.machine.core.audio; }
+    get vdp() { return this.machine.core.vdp; }
+    get masterTicks() { return this.machine.core.masterTicks; }
+
+    step() { return this.machine.core.step(); }
+    runFrame() { return this.machine.core.runFrame(); }
+    runTicks(ticks: number) { this.machine.core.runTicks(ticks); }
+    runMilliseconds(elapsed: number) { this.machine.core.runMilliseconds(elapsed); }
+    scheduleDMA(start: number, ticks: number) { this.machine.core.scheduleDMA(start, ticks); }
 
     loadROM(input: RomInput, options: BootOptions = {}): void {
         // Install only after both header validation and reset-vector reads succeed.
         this.machine = boot(input, options, this.hooks);
-        this.target = this.fraction = 0;
     }
 
     get saveKey(): string {
@@ -75,7 +64,7 @@ export class Genesis {
 
     /** Persistent cartridge data excludes port latches and pending EEPROM writes. */
     saveBattery(): Uint8Array | undefined {
-        const bytes = this.machine.board?.battery;
+        const bytes = this.machine.memory.battery;
         if (!bytes) return undefined;
         const state = new State("battery", this.saveKey);
         state.block(bytes);
@@ -83,7 +72,7 @@ export class Genesis {
     }
 
     loadBattery(data: Uint8Array): void {
-        const bytes = this.machine.board?.battery;
+        const bytes = this.machine.memory.battery;
         if (!bytes) throw new Error("No battery memory on this cartridge");
         if (!(data instanceof Uint8Array)) throw new Error("Invalid battery save");
         const state = new State("battery", this.saveKey, data);
@@ -94,6 +83,7 @@ export class Genesis {
     }
 
     private snapshot(source?: Uint8Array): State {
+        if (this.adapter) throw new Error("32X snapshots are not supported yet");
         const state = new State("state", this.saveKey, source);
         state.expect(this.timing.standard + "/" + this.audio.sampleRate, "Different video region or audio sample rate");
         return state;
@@ -102,10 +92,7 @@ export class Genesis {
     saveState(): Uint8Array {
         if (this.cpu.fault) throw new Error("Cannot save a stopped machine");
         const state = this.snapshot();
-        state.int(this.target);
-        state.number(this.fraction);
-        this.cpu.syncState(state);
-        this.bus.syncState(state);
+        this.machine.core.syncState(state);
         return state.finish();
     }
 
@@ -113,68 +100,10 @@ export class Genesis {
     loadState(data: Uint8Array, { preserveBattery = false } = {}): void {
         if (!(data instanceof Uint8Array)) throw new Error("Invalid save state");
         const state = this.snapshot(data);
-        const candidate = assemble(this.machine.image, this.timing, this.hooks);
-        const target = state.int(0);
-        const fraction = state.number(0);
-        if (fraction < 0 || fraction >= 1) throw new Error("Invalid clock remainder");
-        candidate.cpu.syncState(state);
-        candidate.bus.syncState(state);
+        const candidate = assemble(this.machine.image, this.timing, this.hooks, state);
         state.finish();
-        const tick = candidate.cpu.clocks * M68K_TICK;
-        if (target > tick || tick !== candidate.bus.vdp.tick) throw new Error("Inconsistent save timing");
-        const battery = this.machine.board?.battery;
-        if (preserveBattery && battery) candidate.board!.battery!.set(battery);
+        const battery = this.machine.memory.battery;
+        if (preserveBattery && battery) candidate.memory.battery!.set(battery);
         this.machine = candidate;
-        this.target = target;
-        this.fraction = fraction;
-    }
-
-    /** Reserve a main-bus DMA window. The video device owns the transfer data. */
-    scheduleDMA(start: number, ticks: number): void {
-        if (start < this.masterTicks) throw new RangeError("DMA window starts in the past");
-        this.bus.arbiter.scheduleDMA(start, ticks);
-    }
-
-    step(): number {
-        const elapsed = this.advance();
-        this.audio.sync(this.masterTicks);
-        this.target = this.masterTicks;
-        this.fraction = 0;
-        return elapsed;
-    }
-
-    private advance(): number {
-        const elapsed = this.bus.runCPU(this.cpu);
-        this.bus.syncDevices(this.masterTicks);
-        return elapsed;
-    }
-
-    /** Stop at the first instruction boundary after a complete active image. */
-    runFrame(): VideoFrame {
-        const previous = this.vdp.frame;
-        do this.advance(); while (this.vdp.frame === previous);
-        this.audio.sync(this.masterTicks);
-        this.target = this.masterTicks;
-        this.fraction = 0;
-        return this.vdp.frame!;
-    }
-
-    /** Preserve fractional master ticks across browser refreshes and state restores. */
-    runMilliseconds(elapsed: number): void {
-        if (!Number.isFinite(elapsed) || elapsed < 0) throw new RangeError("Invalid elapsed time");
-        const duration = this.fraction + elapsed * this.timing.masterHz / 1000;
-        const ticks = Math.floor(duration);
-        this.runTicks(ticks);
-        this.fraction = duration - ticks;
-    }
-
-    /** Finish the current instruction and carry any overshoot into the next slice. */
-    runTicks(ticks: number): void {
-        if (!Number.isSafeInteger(ticks) || ticks < 0 || !Number.isSafeInteger(this.target + ticks)) {
-            throw new RangeError("Expected a nonnegative integer tick budget");
-        }
-        this.target += ticks;
-        while (this.masterTicks < this.target) this.advance();
-        this.audio.sync(this.masterTicks);
     }
 }

@@ -82,7 +82,8 @@ export class Mode5 {
         return flags;
     }
 
-    render(output: Uint8Array, width: Width, line: number, enabled: boolean, field?: number): number {
+    render(output: Uint8Array, width: Width, line: number, enabled: boolean, field?: number,
+        opaque?: Uint8Array, pitch: Width = width): number {
         // In double resolution, H-scroll and the window boundary still count field lines.
         this.tileShift = field === undefined ? 3 : 4;
         const y = field === undefined ? line : line * 2 + field;
@@ -100,9 +101,10 @@ export class Mode5 {
         const scrollLine = line & [0, 7, 0xf8, 0xff][r[11] & 3];
         const scroll = ((r[13] & 63) << 10) + scrollLine * 4;
         const ax = this.word(scroll), bx = this.word(scroll + 2);
-        let at = y * width * 4;
+        let at = y * pitch * 4;
         for (let x = 0; x < width; x++) {
             let index = r[7] & 63;
+            let covered = false;
             let ramp = normal;
             if (enabled) {
                 const col = r[11] & 4 ? (x >>> 4) * 2 : 0;
@@ -113,7 +115,7 @@ export class Mode5 {
                 // Only opaque pixels compete for depth. Both tile priority bits set the light level.
                 const back = b & 15 ? b : 0;
                 const bg = (a & 15) && ((a & PRIORITY) || !(back & PRIORITY)) ? a : back;
-                if (bg) index = bg & 63;
+                if (bg) { index = bg & 63; covered = true; }
                 if (shading && !((a | b) & PRIORITY)) ramp = shadow;
 
                 // Sprite order and collision are already resolved. An operator affects the plane
@@ -124,11 +126,13 @@ export class Mode5 {
                     if (shading && ink === 0x3e) ramp = ramp === shadow ? normal : highlight;
                     else if (shading && ink === 0x3f) ramp = shadow;
                     else {
+                        covered = true;
                         index = ink;
                         if ((sprite & PRIORITY) || (ink & 15) === 14) ramp = normal;
                     }
                 }
             }
+            if (opaque) opaque[x] = +covered;
             const color = this.cram[index];
             output[at++] = ramp[(color >>> 1) & 7];
             output[at++] = ramp[(color >>> 5) & 7];
