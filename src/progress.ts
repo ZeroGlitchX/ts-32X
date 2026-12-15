@@ -28,6 +28,8 @@ interface ProgressHost {
 }
 
 export function setupProgress({ restored, configuring }: ProgressHost) {
+    let activeBattery: Battery | undefined;
+    // A 32X session can persist in-game saves before whole-machine snapshots are supported.
     let current: Battery | undefined;
     let quick: Uint8Array | undefined;
     let quickKey: string | undefined;
@@ -38,10 +40,11 @@ export function setupProgress({ restored, configuring }: ProgressHost) {
     }
 
     function attach(battery?: Battery) {
-        current = battery;
+        activeBattery = battery;
+        current = battery?.machine.adapter ? undefined : battery;
         busy = false;
         status.textContent = "";
-        if (current?.warning) notify(current.warning);
+        if (battery?.warning) notify(battery.warning);
         const key = current?.machine.saveKey;
         if (key !== quickKey) {
             quick = undefined;
@@ -109,8 +112,8 @@ export function setupProgress({ restored, configuring }: ProgressHost) {
     });
 
     function flush() {
-        const warning = current?.warning;
-        const message = current?.flush();
+        const warning = activeBattery?.warning;
+        const message = activeBattery?.flush();
         if (message && warning !== message) notify(message);
     }
     setInterval(flush, 1000);

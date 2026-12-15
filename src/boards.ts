@@ -116,7 +116,7 @@ export function cartridgeBoard({ header, sizeBytes, mapper }: CartridgeInfo, rom
     if (!header) return undefined;
     const serial = acclaimBoard(header.product);
     if (serial) return serial;
-    if (/\bMK-1563\b/.test(header.product) && sizeBytes === 0x200000) return new EmptyLockOn();
+    if (mapper !== "32x" && /\bMK-1563\b/.test(header.product) && sizeBytes === 0x200000) return new EmptyLockOn();
 
     const ram = header.extraMemory;
     if (!ram) return undefined;

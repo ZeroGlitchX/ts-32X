@@ -10,6 +10,7 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
     let audio: AudioContext | undefined;
     let gain: GainNode | undefined;
     let level = 0, queuedUntil = 0;
+    let lastBlock = 0, produced = 0, elapsedAudio = 0, rate = 1;
     const playing = new Set<AudioBufferSourceNode>();
 
     function unlock() {
@@ -31,14 +32,37 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
             source.disconnect();
         }
         playing.clear();
-        queuedUntil = 0;
+        queuedUntil = lastBlock = produced = elapsedAudio = 0;
+        rate = 1;
     }
 
-    function enqueue(samples: Float32Array, sampleRate: number) {
+    // On slow hosts, a fixed playback rate consumes blocks before the next frame is ready.
+    // Follow sustained 32X speed, using queue depth to correct drift without changing guest time.
+    function playbackRate(now: number, duration: number) {
+        const gap = lastBlock ? now - lastBlock : 0;
+        lastBlock = now;
+        if (gap <= 0 || gap > 0.12) {
+            produced = elapsedAudio = 0;
+            return rate;
+        }
+        produced = produced * 0.92 + duration;
+        elapsedAudio = elapsedAudio * 0.92 + gap;
+        const speed = produced / elapsedAudio;
+        const lead = queuedUntil - now;
+        const correction = Math.max(-0.12, (lead - 0.05) * 4);
+        const target = speed >= 0.97 && lead >= 0.03 ? 1 : Math.max(0.3, Math.min(1, speed + correction));
+        // Smooth callback jitter, but respond quickly to starvation or a return to full speed.
+        const weight = lead < 0.025 ? 0.6 : lead > 0.075 ? 0.35 : 0.09;
+        rate += (target - rate) * weight;
+        if (target === 1 && rate > 0.995) rate = 1;
+        return rate;
+    }
+
+    function enqueue(samples: Float32Array, sampleRate: number, adapt: boolean) {
         if (!samples.length || audio?.state !== "running" || !gain) return;
         const now = audio.currentTime;
         if (queuedUntil > now + 0.15) flush();
-        if (queuedUntil < now + 0.003) queuedUntil = now + 0.045;
+        if (queuedUntil < now + 0.003) queuedUntil = now + (adapt ? 0.065 : 0.045);
         const block = audio.createBuffer(2, samples.length / 2, sampleRate);
         const left = block.getChannelData(0), right = block.getChannelData(1);
         for (let i = 0; i < left.length; i++) {
@@ -47,11 +71,12 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
         }
         const source = audio.createBufferSource();
         source.buffer = block;
+        if (adapt) source.playbackRate.value = playbackRate(now, block.duration);
         source.connect(gain);
         source.onended = () => playing.delete(source);
         playing.add(source);
         source.start(queuedUntil);
-        queuedUntil += block.duration;
+        queuedUntil += block.duration / source.playbackRate.value;
     }
 
     const draw = (frame?: VideoFrame) => {
@@ -84,7 +109,7 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
                 const previous = machine.vdp.frame;
                 machine.runMilliseconds(elapsed);
                 if (machine.vdp.frame !== previous) draw(machine.vdp.frame);
-                enqueue(machine.audio.drain(), machine.audio.sampleRate);
+                enqueue(machine.audio.drain(), machine.audio.sampleRate, !!machine.adapter);
                 animation = requestAnimationFrame(animate);
             } catch (cause) {
                 onFault(cause);

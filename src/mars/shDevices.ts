@@ -20,18 +20,30 @@ export class ShDevices {
     private readonly tags = new Int32Array(256);
     private readonly used = new Float64Array(256);
     private serial = 0;
+    private lastFetch = -1;
     private readonly regs = new DataView(new ArrayBuffer(512));
     private readonly compare = new DataView(new ArrayBuffer(4));
     private last = 0;
     private priority = 0;
     private yieldBus = false;
     private divisionEnd = 0;
+    internalIrqs = false;
+    dmaActive = false;
+
+    /** Recheck the relevant registers on configuration writes and DMA completion. */
+    private updateEnables() {
+        const r = this.regs, a = r.getUint32(0x18c), b = r.getUint32(0x19c);
+        this.dmaActive = (r.getUint32(0x1b0) & 7) === 1 && ((a & 3) === 1 || (b & 3) === 1);
+        this.internalIrqs = !!((r.getUint8(0x10) & 14) || (r.getUint32(0x108) & 2) || ((a | b) & 4));
+    }
 
     reset(start: number, slave = false) {
         this.last = this.divisionEnd = start;
+        this.internalIrqs = this.dmaActive = false;
         this.priority = this.serial = 0;
         this.yieldBus = false;
         this.tags.fill(-1);
+        this.lastFetch = -1;
         this.used.fill(0);
         new Uint8Array(this.cache.buffer).fill(0);
         new Uint8Array(this.regs.buffer).fill(0);
@@ -43,6 +55,14 @@ export class ShDevices {
 
     get enabled() { return !!(this.regs.getUint8(0x92) & 1); }
 
+    /** Recheck the tag on sequential fetches in case a data access evicted this line. */
+    cachedOpcode(address: number) {
+        const last = this.lastFetch;
+        if (last < 0 || this.tags[last] !== address >>> 4) return -1;
+        this.used[last] = ++this.serial;
+        return this.cache.getUint16(last * 16 + (address & 15));
+    }
+
     /** Return the byte offset of a hit, a complemented fill address on allocation, or undefined. */
     lookup(a: number, allocate: boolean, fetch = false) {
         const ccr = this.regs.getUint8(0x92);
@@ -51,6 +71,7 @@ export class ShDevices {
         let victim = first;
         for (let i = first; i < 256; i += 64) {
             if (this.tags[i] === line) {
+                if (fetch) this.lastFetch = i;
                 this.used[i] = ++this.serial;
                 return i * 16;
             }
@@ -59,6 +80,7 @@ export class ShDevices {
         if (!allocate || ccr & (fetch ? 2 : 4)) return undefined;
         this.used[victim] = ++this.serial;
         this.tags[victim] = line;
+        if (fetch) this.lastFetch = victim;
         return ~(victim * 16);
     }
 
@@ -100,20 +122,27 @@ export class ShDevices {
 
     private divide(wide: boolean, now: number) {
         const r = this.regs;
-        const divisor = BigInt(r.getInt32(0x100));
-        // Keep the entire signed dividend, including low bits beyond Number's precision.
-        const dividend = wide ? r.getBigInt64(0x110) : BigInt(r.getInt32(0x104));
-        const result = divisor ? dividend / divisor : 0n;
-        const overflow = !divisor || result > 0x7fffffffn || result < -0x80000000n;
+        const divisor = r.getInt32(0x100);
+        const low = r.getInt32(wide ? 0x114 : 0x104);
+        const high = wide ? r.getInt32(0x110) : low >> 31;
+        let quotient = 0, remainder = 0;
+        if (divisor !== 0) {
+            if (high === low >> 31) {
+                quotient = Math.trunc(low / divisor);
+                remainder = low % divisor;
+            } else {
+                // Wide dividends may lose bits as Numbers. Only narrow the final results.
+                const n = r.getBigInt64(0x110), d = BigInt(divisor);
+                quotient = Number(n / d);
+                remainder = Number(n % d);
+            }
+        }
+        const overflow = !divisor || quotient > 0x7fffffff || quotient < -0x80000000;
         this.divisionEnd = now + (overflow ? 6 : 39);
-        let quotient: number, remainder: number;
         if (overflow) {
             r.setUint32(0x108, r.getUint32(0x108) | 1);
-            quotient = (dividend < 0n) !== (divisor < 0n) ? -0x80000000 : 0x7fffffff;
+            quotient = (high < 0) !== (divisor < 0) ? -0x80000000 : 0x7fffffff;
             remainder = 0;
-        } else {
-            quotient = Number(result);
-            remainder = Number(dividend % divisor);
         }
         // DVDNT and DVDNTL share the quotient.
         r.setInt32(0x104, quotient);
@@ -146,6 +175,7 @@ export class ShDevices {
         if (p === 0x11) v &= this.regs.getUint8(p) | 1;
         if (p === 0x16) this.last = now;
         if (p === 0x92) {
+            this.lastFetch = -1;
             if (v & 16) {
                 this.tags.fill(-1);
                 this.used.fill(0);
@@ -157,6 +187,7 @@ export class ShDevices {
         if (size === 4 && (p === 0x104 || p === 0x114)) this.divide(p === 0x114, now);
         if ((p & ~3) === 0x108) this.regs.setUint32(0x108, this.regs.getUint32(0x108) & 3);
         if ((p & ~3) === 0x10c) this.regs.setUint32(0x10c, this.regs.getUint32(0x10c) & 127);
+        if (p === 0x10 || (p & ~3) === 0x108 || (p >= 0x18c && p < 0x1b4)) this.updateEnables();
     }
 
     interrupt(cpu: Sh2, level: number, now: number) {
@@ -190,7 +221,7 @@ export class ShDevices {
     }
 
     /** A bus grant moves one unit, bypassing both CPUs' caches. */
-    dma(bus: ShBus, requests: { readonly dreq0: boolean }): boolean {
+    dma(bus: ShBus, requests: { readonly dreq0: boolean; readonly pwm: { dreq1: boolean } }): boolean {
         const r = this.regs, control = r.getUint32(0x1b0);
         if ((control & 7) !== 1) return false;
         if (this.yieldBus) { this.yieldBus = false; return false; }
@@ -201,13 +232,21 @@ export class ShDevices {
             const ts = (mode >>> 10) & 3, size = widths[ts];
             let src = r.getUint32(base), dst = r.getUint32(base + 4);
             if (!(mode & 0x200)) {
-                // DREQ0 supports dual-address, fixed-source word reads. Channel 1 is for PWM.
-                if (channel !== 0 || !requests.dreq0 || size !== 2 || (mode & 0x3008) ||
-                    (src & 0x1fffffff) !== 0x4012) continue;
+                if (channel === 0) {
+                    if (!requests.dreq0 || size !== 2 || (mode & 0x3008) ||
+                        (src & 0x1fffffff) !== 0x4012) continue;
+                } else {
+                    // DREQ1 moves a mono word or a stereo longword per PWM timer event.
+                    const port = dst & 0x1fffffff;
+                    if (!requests.pwm.dreq1 || (mode & 0xc008) || port < 0x4034 || port > 0x4038 ||
+                        (ts !== 1 && !(ts === 2 && port === 0x4034))) continue;
+                    requests.pwm.dreq1 = false;
+                }
             }
             let count = (r.getUint32(base + 8) & 0xffffff) || 0x1000000;
             if ((src | dst) & (size - 1)) {
                 r.setUint32(0x1b0, control | 4);
+                this.updateEnables();
                 return true;
             }
             for (let j = 0; j < (ts === 3 ? 4 : 1) && count; j++) {
@@ -220,7 +259,10 @@ export class ShDevices {
             r.setUint32(base, src);
             r.setUint32(base + 4, dst);
             r.setUint32(base + 8, count);
-            if (!count) r.setUint32(base + 12, mode | 2);
+            if (!count) {
+                r.setUint32(base + 12, mode | 2);
+                this.updateEnables();
+            }
             this.priority = channel ^ 1;
             this.yieldBus = !(mode & 16);
             return true;

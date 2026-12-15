@@ -2,9 +2,9 @@
 
 A browser emulator for the Sega 32X, built in TypeScript on the Genesis core from [ts-GEN](https://github.com/ZeroGlitchX/ts-GEN/tree/2b64feeb1752153ba51002d123eac0e107260354). The goal is a self-contained HTML app with no WebAssembly or native emulator core.
 
-**Milestone 4 in progress.** The preview runs Genesis cartridges and mixes live 32X video with the Genesis picture. [Video checks](docs/TECHNICAL.md#video-checks) cover all three bitmap modes. [Gameplay checks](docs/TECHNICAL.md#gameplay-checks) now reach the first room in Doom, the opening match in Virtua Fighter and a race in Virtua Racing Deluxe. Genesis sound works. The 32X PWM audio channels are still pending.
+**Milestone 4 complete.** The preview runs Genesis and 32X cartridges, combines [both video layers](docs/TECHNICAL.md#video-checks) and mixes [stereo PWM](docs/TECHNICAL.md#32x-audio) with Genesis sound. [Gameplay checks](docs/TECHNICAL.md#gameplay-checks) reach Doom’s first room, the first fight in Virtua Fighter and a race in Virtua Racing Deluxe. Demanding games can run below full speed. On 32X the browser slows audio playback along with the game, which lowers the pitch.
 
-[Milestones](docs/PLAN.md) · [Architecture and hardware manuals](docs/TECHNICAL.md) · [Performance baseline](docs/TECHNICAL.md#milestone-0-measurements)
+[Milestones](docs/PLAN.md) · [Architecture and hardware manuals](docs/TECHNICAL.md) · [Gameplay performance](docs/TECHNICAL.md#milestone-4-measurements)
 
 ![ts-32X with the canyon racing standby screen, six-button deck and emulator controls](docs/console.png)
 
@@ -23,7 +23,9 @@ Open [index.html](index.html) in a browser. Choose a file or drop it on the disp
 - **Genesis** — Load a `.md`, `.bin` or `.smd` cartridge to play.
 - **32X** — Load a `.32x` cartridge to start the machine. The loader also recognizes 32X headers in the other supported formats. Startup now continues directly into video. Some cartridges take several seconds to draw their first picture. Hover over the cartridge details to see the boot method and both SH-2 entry points.
 
-The console includes three- and six-button controls, Gamepad setup, Pixel / Smooth / CRT filters, volume, mute, pause, reset and eject. Browser settings and Genesis saves stay separate from ts-GEN. Save slots remain disabled for 32X cartridges. 32X cartridge memory is temporary and resets with the session.
+The console includes three- and six-button controls, Gamepad setup, Pixel / Smooth / CRT filters, volume, mute, pause, reset and eject. Browser settings and saves stay separate from ts-GEN.
+
+**In-game saves** for supported SRAM and EEPROM cartridges persist in browser storage. Reopen the same ROM in the same browser profile and app location to continue. Clearing site data removes those saves. Save slots and quick states currently work only with Genesis cartridges. [Save checks and limits](docs/TECHNICAL.md#cartridge-save-checks) cover the difference.
 
 ## Optional 32X BIOS files
 

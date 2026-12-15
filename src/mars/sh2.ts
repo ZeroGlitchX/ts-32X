@@ -1,6 +1,7 @@
 /** Big-endian SH-2 interpreter. One instance owns one register file and its instruction boundaries. */
 export type Size = 1 | 2 | 4;
 export interface ShBus {
+    fetch16?(address: number): number;
     read(address: number, size: Size, fetch?: boolean): number;
     write(address: number, size: Size, value: number): void;
 }
@@ -88,7 +89,7 @@ export class Sh2 {
             this.branch = undefined;
             try {
                 if (pc & 1) throw addressError;
-                const opcode = this.bus.read(pc, 2, true);
+                const opcode = this.bus.fetch16 ? this.bus.fetch16(pc) : this.bus.read(pc, 2, true);
                 this.pc = target ?? ((pc + 2) >>> 0);
                 this.instructions++;
                 cost = this.execute(opcode, pc, target !== undefined);
@@ -189,14 +190,14 @@ export class Sh2 {
             case 2: this.flag(a >= b); return 1;
             case 3: this.flag((a | 0) >= (b | 0)); return 1;
             case 4: this.divide(n, a, b); return 1;
-            case 5: this.product(BigInt(a) * BigInt(b)); return 2;
+            case 5: this.product(a, b, false); return 2;
             case 6: this.flag(a > b); return 1;
             case 7: this.flag((a | 0) > (b | 0)); return 1;
             case 8: r[n] = a - b; return 1;
             case 10: r[n] = a - b - this.t; this.flag(a < b + this.t); return 1;
             case 11: r[n] = a - b; this.flag(((a ^ b) & (r[n] ^ a)) < 0); return 1;
             case 12: r[n] = a + b; return 1;
-            case 13: this.product(BigInt(a | 0) * BigInt(b | 0)); return 2;
+            case 13: this.product(a, b, true); return 2;
             case 14: r[n] = a + b + this.t; this.flag(a + b + this.t > 0xffffffff); return 1;
             case 15: r[n] = a + b; this.flag((~(a ^ b) & (a ^ r[n])) < 0); return 1;
             }
@@ -335,9 +336,17 @@ export class Sh2 {
         this.sr = (this.sr & ~(Q | T)) | (q ? Q : 0) | +(q === m);
     }
 
-    private product(v: bigint) {
-        this.mach = Number((v >> 32n) & 0xffffffffn);
-        this.macl = Number(v & 0xffffffffn);
+    /** Keep every carry by splitting at bit 16. Each intermediate fits exactly in a Number. */
+    private highProduct(a: number, b: number, signed: boolean) {
+        const ah = signed ? a >> 16 : a >>> 16, al = a & 65535;
+        const bh = signed ? b >> 16 : b >>> 16, bl = b & 65535;
+        const middle = ah * bl + bh * al + (Math.imul(al, bl) >>> 16);
+        return ah * bh + Math.floor(middle / 65536);
+    }
+
+    private product(a: number, b: number, signed: boolean) {
+        this.mach = this.highProduct(a, b, signed) >>> 0;
+        this.macl = Math.imul(a, b) >>> 0;
     }
 
     private mac(n: number, m: number, size: 2 | 4) {
@@ -345,18 +354,24 @@ export class Sh2 {
         this.r[m] += size;
         const y = this.load(this.r[n], size) | 0;
         this.r[n] += size;
-        const product = BigInt(x) * BigInt(y);
+        const low = Math.imul(x, y);
         if ((this.sr & S) && size === 2) {
-            const sum = product + BigInt(this.macl | 0);
-            this.macl = Number(sum < -2147483648n ? -2147483648n : sum > 2147483647n ? 2147483647n : sum) >>> 0;
+            const sum = low + (this.macl | 0);
+            this.macl = Math.max(-0x80000000, Math.min(0x7fffffff, sum)) >>> 0;
+            return 3;
+        }
+        const sum = this.macl + (low >>> 0);
+        const high = (size === 2 ? low >> 31 : this.highProduct(x, y, true)) +
+            (this.mach | 0) + (sum > 0xffffffff ? 1 : 0);
+        if ((this.sr & S) && high > 32767) {
+            this.mach = 0x7fff;
+            this.macl = 0xffffffff;
+        } else if ((this.sr & S) && high < -32768) {
+            this.mach = 0xffff8000;
+            this.macl = 0;
         } else {
-            let sum = (BigInt(this.mach | 0) << 32n) + BigInt(this.macl) + product;
-            if (this.sr & S) {
-                const limit = 1n << 47n;
-                if (sum >= limit) sum = limit - 1n;
-                if (sum < -limit) sum = -limit;
-            }
-            this.product(sum);
+            this.mach = high >>> 0;
+            this.macl = sum >>> 0;
         }
         return 3;
     }

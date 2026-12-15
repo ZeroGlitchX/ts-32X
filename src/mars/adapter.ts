@@ -1,8 +1,9 @@
 /** Maps the 32X cartridge, host control lines and shared memory on the Genesis bus. */
 import { firmwareView, type MarsFirmware } from "./boot.js";
+import { MarsPwm } from "./pwm.js";
 import { ShPair } from "./processors.js";
 import type { Width as VideoWidth } from "../videoTiming.js";
-import { acclaimBoard, type AcclaimBoard } from "../eeprom.js";
+import type { CartridgeBoard } from "../boards.js";
 import type { Timing } from "../region.js";
 import { MarsVideoMemory, videoAddress } from "./videoMemory.js";
 import type { BootMemory, ReadKind, ReadMaster, WriteMaster } from "../memory.js";
@@ -27,16 +28,15 @@ function write(data: DataView, offset: number, width: Width, value: number): voi
 
 /** Every power cycle starts in the original Genesis map. */
 export class MarsAdapter implements BootMemory {
-    readonly battery = undefined;
+    get battery() { return this.board?.battery; }
     readonly processors: ShPair;
     onCommunicationWrite?: (source: WriteMaster | "master" | "slave", offset: number, size: number) => void;
     onCommunicationRead?: (address: number, value: number, width: Width) => void;
     readonly video: MarsVideoMemory;
     readonly sdram = new Uint8Array(SDRAM_SIZE);
     readonly communication = new DataView(new ArrayBuffer(16));
-    private readonly serial?: AcclaimBoard;
     private readonly bankControl = new Uint8Array(8);
-    private readonly pwm = new DataView(new ArrayBuffer(10));
+    readonly pwm = new MarsPwm();
     private readonly vectors = new DataView(new ArrayBuffer(256));
     private readonly rom: DataView;
     private readonly system = new DataView(new ArrayBuffer(REGISTER_MASKS.length * 2));
@@ -48,10 +48,8 @@ export class MarsAdapter implements BootMemory {
     private fifoHigh = 0;
     private tick = 0;
 
-    constructor(rom: Uint8Array, timing: Timing, firmware?: MarsFirmware, product?: string) {
-        this.serial = acclaimBoard(product);
+    constructor(rom: Uint8Array, timing: Timing, firmware?: MarsFirmware, readonly board?: CartridgeBoard) {
         this.video = new MarsVideoMemory(timing);
-        for (const offset of [4, 6, 8]) this.pwm.setUint16(offset, 0x4000); // empty FIFOs
         this.rom = new DataView(rom.buffer, rom.byteOffset, rom.byteLength);
         this.system.setUint16(0, REN | RES);
         this.processors = new ShPair(this, this.rom, firmware);
@@ -128,6 +126,7 @@ export class MarsAdapter implements BootMemory {
             }
         }
         if (running) this.processors.sync(tick);
+        else while (this.pwm.next <= Math.floor(tick * 3 / 7)) this.pwm.advance();
         video.updateFill(tick);
         this.tick = tick;
     }
@@ -168,7 +167,7 @@ export class MarsAdapter implements BootMemory {
         }
         if ((address & ~1) === SYSTEM + FIFO) return 0; // Write-only from the host.
         if (address >= COMM && address < COMM + 16) return read(this.communication, address - COMM, width);
-        if (address >= 0xa15130 && address < 0xa1513a) return read(this.pwm, address - 0xa15130, width);
+        if (address >= 0xa15130 && address < 0xa1513a) return this.pwm.read(address - 0xa15130, width);
         if (this.enabled && videoAddress(address)) {
             if (this.hostVideo) return this.video.read(address, width, tick);
             return width === 8 ? 0xff : 0xffff;
@@ -178,9 +177,9 @@ export class MarsAdapter implements BootMemory {
         if (this.enabled && !this.rv && address < 0x400000) return width === 8 ? 0xff : 0xffff;
         const offset = this.offset(address);
         if (offset === undefined) return undefined;
-        if (this.serial?.readsMemory(offset)) {
-            const high = this.serial.read(offset);
-            return width === 8 ? high : (high << 8) | this.serial.read(offset + 1);
+        if (this.board?.readsMemory(offset)) {
+            const high = this.board.read(offset);
+            return width === 8 ? high : (high << 8) | this.board.read(offset + 1);
         }
         return offset < this.rom.byteLength ? read(this.rom, offset, width) : width === 8 ? 0xff : 0xffff;
     }
@@ -197,7 +196,10 @@ export class MarsAdapter implements BootMemory {
     write(address: number, width: Width, value: number, master: WriteMaster, tick: number): boolean {
         this.sync(tick);
         if (address >= 0xa130f0 && address < 0xa13100) {
-            if (width === 16 || address & 1) this.bankControl[(address - 0xa130f0) >>> 1] = value;
+            if (width === 16 || address & 1) {
+                this.bankControl[(address - 0xa130f0) >>> 1] = value;
+                this.board?.write(address, value, width === 16);
+            }
             return true;
         }
         if (address >= SYSTEM && address < SYSTEM + this.system.byteLength) {
@@ -230,12 +232,8 @@ export class MarsAdapter implements BootMemory {
             this.onCommunicationWrite?.(master, address - COMM, width / 8);
             return true;
         }
-        if (address >= 0xa15134 && address < 0xa1513a) return true; // Accept pulse writes until PWM playback.
-        if (address >= 0xa15130 && address < 0xa15134) {
-            const offset = address - 0xa15130;
-            write(this.pwm, offset, width, value);
-            const reg = offset & ~1;
-            this.pwm.setUint16(reg, this.pwm.getUint16(reg) & (reg ? 0xfff : 15));
+        if (address >= 0xa15130 && address < 0xa1513a) {
+            this.pwm.write(address - 0xa15130, width, value, Math.floor(this.tick * 3 / 7), false);
             return true;
         }
         if (this.enabled && videoAddress(address)) {
@@ -247,7 +245,7 @@ export class MarsAdapter implements BootMemory {
             return true;
         }
         const offset = this.offset(address);
-        if (offset !== undefined && this.serial?.write(offset, value, width === 16)) return true;
+        if (offset !== undefined && this.board?.write(offset, value, width === 16)) return true;
         return master !== "host" && (offset !== undefined || (this.enabled && address < 256));
     }
 }

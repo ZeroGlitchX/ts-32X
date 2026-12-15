@@ -1,4 +1,4 @@
-/** Resamples FM and PSG output into a bounded stereo queue on the Genesis master clock. */
+/** Resamples FM, PSG and optional 32X PWM output into a bounded stereo queue on the Genesis master clock. */
 import type { State } from "./state.js";
 import { NTSC, type Timing } from "./region.js";
 import { PSG } from "./psg.js";
@@ -15,6 +15,7 @@ export class Mixer {
     private writeIndex = 0;
     private count = 0;
     private nextFM = FM_TICKS;
+    private pwm?: PwmInput;
     private phase = 0;
     private time = 0;
     frames = 0;
@@ -39,6 +40,12 @@ export class Mixer {
         this.sync(tick);
         this.fmWrites++;
         if (this.fm.write(port, value, tick)) this.dacWrites++;
+    }
+
+    writePWM(tick: number, left: number, right: number) {
+        this.sync(tick);
+        this.pwm ??= new PwmInput(this.time, this.sampleRate);
+        this.pwm.change(this.time, left, right);
     }
 
     writePSG(value: number, tick: number): void {
@@ -71,6 +78,7 @@ export class Mixer {
             const mono = this.psg.sample(this.time) * 0.075;
             this.queue[this.writeIndex++] = this.fm.left * 0.11 + mono;
             this.queue[this.writeIndex++] = this.fm.right * 0.11 + mono;
+            this.pwm?.mix(this.time, this.queue, this.writeIndex - 2);
             if (this.writeIndex === this.queue.length) this.writeIndex = 0;
             this.count = Math.min(this.queue.length, this.count + 2);
             this.frames++;
@@ -113,5 +121,46 @@ export class Mixer {
             this.writeIndex = count % this.queue.length;
             s.block(this.queue.subarray(0, count));
         } else s.block(this.pending());
+    }
+}
+
+/** Integrate the held pulse level over each output sample and remove the DC component. */
+class PwmInput {
+    private start: number;
+    private left = 0;
+    private right = 0;
+    private areaL = 0;
+    private areaR = 0;
+    private dcL = 0;
+    private dcR = 0;
+    private readonly alpha: number;
+
+    constructor(private last: number, rate: number) {
+        this.start = last;
+        this.alpha = 1 - Math.exp(-2 * Math.PI * 20 / rate);
+    }
+
+    private integrate(tick: number) {
+        this.areaL += (tick - this.last) * this.left;
+        this.areaR += (tick - this.last) * this.right;
+        this.last = tick;
+    }
+
+    change(tick: number, left: number, right: number) {
+        this.integrate(tick);
+        this.left = left;
+        this.right = right;
+    }
+
+    mix(tick: number, queue: Float32Array, i: number) {
+        this.integrate(tick);
+        const length = tick - this.start;
+        const l = this.areaL / length, r = this.areaR / length;
+        this.dcL += (l - this.dcL) * this.alpha;
+        this.dcR += (r - this.dcR) * this.alpha;
+        queue[i] += (l - this.dcL) * 0.35;
+        queue[i + 1] += (r - this.dcR) * 0.35;
+        this.start = tick;
+        this.areaL = this.areaR = 0;
     }
 }

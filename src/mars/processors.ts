@@ -1,6 +1,7 @@
 /** Interleave the two SH-2s and translate their local, cache-through and shared bus accesses. */
 import type { MarsAdapter } from "./adapter.js";
 import { bootProgram, firmwareView, type MarsFirmware } from "./boot.js";
+import { PWM_INT } from "./pwm.js";
 import { Sh2, type ShBus, type Size } from "./sh2.js";
 import { ShDevices, get, put } from "./shDevices.js";
 import { H_INT, V_INT, videoAddress } from "./videoMemory.js";
@@ -28,9 +29,17 @@ export class ShPair {
 
     sync(tick: number) {
         // Use absolute time so sub-instruction sync points never lose fractional clocks.
-        const until = Math.floor(tick * 3 / 7);
+        const until = Math.floor(tick * 3 / 7), pwm = this.adapter.pwm;
         while (true) {
             const side = this.master.next <= this.slave.next ? this.master : this.slave;
+            // A control write in either CPU can move the next sample inside this slice.
+            if (pwm.next <= until && pwm.next <= side.next) {
+                if (pwm.advance()) {
+                    this.master.signal(PWM_INT);
+                    this.slave.signal(PWM_INT);
+                }
+                continue;
+            }
             if (side.next >= until) return;
             side.step();
         }
@@ -75,9 +84,11 @@ class ShSide implements ShBus {
     step() {
         this.cost = 0;
         const command = (this.mask & 2) && this.adapter.command(this.slave);
-        const level = this.pending & V_INT ? 12 : this.pending & H_INT ? 10 : command ? 8 : 0;
-        this.devices.interrupt(this.cpu, level, this.next);
-        const clocks = this.devices.dma(this, this.adapter) ? 1 : this.cpu.step();
+        const level = this.pending & V_INT ? 12 : this.pending & H_INT ? 10 : command ? 8 :
+            this.pending & PWM_INT ? 6 : 0;
+        if (this.devices.internalIrqs) this.devices.interrupt(this.cpu, level, this.next);
+        else this.cpu.setIRQ(level, 64 + (level >>> 1));
+        const clocks = this.devices.dmaActive && this.devices.dma(this, this.adapter) ? 1 : this.cpu.step();
         this.waits += this.cost;
         this.next += clocks + this.cost;
     }
@@ -92,6 +103,16 @@ class ShSide implements ShBus {
         return this.next + this.cost;
     }
 
+    /** Avoid the general bus decoder on cache RAM and consecutive opcode hits. */
+    fetch16(address: number): number {
+        if (address >>> 29 === 6) return this.devices.cache.getUint16(address & 4095);
+        if (address >= RAM && address < RAM + 0x40000) {
+            const hit = this.devices.cachedOpcode(address);
+            if (hit >= 0) return hit;
+        }
+        return this.read(address, 2, true);
+    }
+
     read(address: number, size: Size, fetch = false): number {
         if (address >= 0xfffffe00) return this.devices.read(address & 511, size, this.deviceTime(address & 511));
         if (address >>> 29 === 6) return get(this.devices.cache, address & 4095, size);
@@ -103,6 +124,12 @@ class ShSide implements ShBus {
         if (rom || (a >= RAM && a < RAM + this.pair.ram.byteLength)) {
             const data = rom ? this.pair.rom : this.pair.ram;
             const offset = a - (rom ? ROM : RAM);
+            if (rom && offset >= 0x200000 && this.adapter.board?.readsMemory(offset) && !this.adapter.rv) {
+                this.access(size);
+                let value = 0;
+                for (let i = 0; i < size; i++) value = (value << 8) | this.adapter.board.read(offset + i);
+                return value >>> 0;
+            }
             if (offset + size > data.byteLength) return size === 1 ? 255 : size === 2 ? 65535 : 0xffffffff;
             if (address === a && this.devices.enabled && (offset | 15) < data.byteLength) {
                 const line = this.devices.lookup(a, true, fetch);
@@ -166,6 +193,15 @@ class ShSide implements ShBus {
             this.access(size);
             return put(this.pair.ram, a - RAM, size, value);
         }
+        if (a >= ROM + 0x200000 && a < ROM + 0x400000 && this.adapter.board && !this.adapter.rv) {
+            this.access(size);
+            const offset = a - ROM;
+            if (size === 4) {
+                this.adapter.board.write(offset, value >>> 16, true);
+                this.adapter.board.write(offset + 2, value & 65535, true);
+            } else this.adapter.board.write(offset, value, size === 2);
+            return;
+        }
         if (a >= COMM && a < COMM + 16) {
             put(this.adapter.communication, a - COMM, size, value);
             this.adapter.onCommunicationWrite?.(this.slave ? "slave" : "master", a - COMM, size);
@@ -184,6 +220,11 @@ class ShSide implements ShBus {
             if (size === 2 || !(a & 1)) this.adapter.setVideoOwner(!!(value & (size === 1 ? 0x80 : 0x8000)));
         }
         if (a === 0x4005 || (a === 0x4004 && size === 2)) this.adapter.video.hReload = value & 255;
+        if (a >= 0x4030 && a < 0x403a) {
+            this.adapter.pwm.write(a - 0x4030, size === 1 ? 8 : 16, value, this.next, true);
+            return;
+        }
+        if ((a & ~1) === 0x401c) this.pending &= ~PWM_INT;
         if ((a & ~1) === 0x4016) this.pending &= ~V_INT;
         if ((a & ~1) === 0x4018) this.pending &= ~H_INT;
         if ((a & ~1) === 0x401a) this.adapter.clearCommand(this.slave);

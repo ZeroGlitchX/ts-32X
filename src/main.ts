@@ -138,6 +138,8 @@ async function start(candidate: Genesis, bytes: ArrayBuffer, token: number, firm
     // Validate startup before retiring a running cartridge or changing its progress controls.
     const pad = controllers.forCartridge(candidate.cartridge.header?.product);
     candidate.bus.io.setSixButton(1, pad.buttons === "6");
+    // A cartridge can inspect saved data during startup. Attach only after a valid first frame.
+    const battery = progress.prepare(candidate);
     let boot: Handshake | undefined;
     if (candidate.adapter) {
         const probe = startupSlices(candidate);
@@ -158,7 +160,6 @@ async function start(candidate: Genesis, bytes: ArrayBuffer, token: number, firm
         }
     }
     if (boot) progress.flush();
-    const battery = boot ? undefined : progress.prepare(candidate);
     candidate.runFrame();
     candidate.audio.drain();
     session = { machine: candidate, bytes, firmware };

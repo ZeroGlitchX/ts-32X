@@ -1,5 +1,6 @@
-/** Assembles a Genesis or 32X cartridge session and manages Genesis battery data and snapshots. */
+/** Assembles a Genesis or 32X cartridge session and manages cartridge saves and Genesis snapshots. */
 import { parseCartridge, type LoadOptions, type RomInput } from "./cartridge.js";
+import { cartridgeBoard } from "./boards.js";
 import { CartridgeMemory } from "./cartridgeMemory.js";
 import type { MarsFirmware } from "./mars/boot.js";
 import { MarsAdapter } from "./mars/adapter.js";
@@ -16,9 +17,10 @@ interface BootOptions extends LoadOptions {
 
 function assemble(image: ReturnType<typeof parseCartridge>, timing: Timing, hooks: Hooks, state?: State, firmware?: MarsFirmware) {
     if (firmware && !image.info.mars) throw new Error("32X firmware requires a 32X cartridge");
-    const adapter = image.info.mars ? new MarsAdapter(image.rom, timing, firmware, image.info.header?.product) : undefined;
+    const adapter = image.info.mars ? new MarsAdapter(image.rom, timing, firmware, cartridgeBoard(image.info, image.rom)) : undefined;
     const memory = adapter ?? new CartridgeMemory(image.info, image.rom);
     const core = new Machine({ timing, memory }, hooks, state);
+    if (adapter) adapter.pwm.output = (tick, left, right) => core.audio.writePWM(tick, left, right);
     return { image, adapter, memory, core };
 }
 
