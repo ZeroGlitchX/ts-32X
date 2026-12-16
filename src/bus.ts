@@ -102,7 +102,7 @@ export class MainBus {
         this.memory.sync?.(tick);
     }
 
-    private sync(address: number, write = false): void {
+    private sync(address: number, width: 8 | 16, write = false): void {
         if (this.active) {
             const start = this.now() - MAIN_TRANSFER;
             this.syncDevices(start);
@@ -112,17 +112,23 @@ export class MainBus {
         }
         this.syncDevices(this.now());
         if ((address & 0xffe000) === 0xa04000 && !write) this.audio.sync(this.now());
-        if (this.active && videoPort(address)) {
+        if (!this.active) return;
+        if (videoPort(address)) {
             let next;
-            while ((next = this.vdp.retry(address, write))) {
-                const ticks = Math.ceil((next - this.now()) / M68K_TICK) * M68K_TICK;
-                this.vdp.stall(ticks);
-                this.waitTicks += ticks;
-                this.active.clocks += ticks / M68K_TICK;
-                this.arbiter.extendMain(this.now());
-                this.syncDevices(this.now());
-            }
+            while ((next = this.vdp.retry(address, write))) this.waitUntil(this.active, next, true);
+        } else if (width === 16 && address >>> 16 === 0xa1 && this.memory.ioWordReady) {
+            const ready = this.memory.ioWordReady(address, this.now());
+            if (ready > this.now()) this.waitUntil(this.active, ready, false);
         }
+    }
+
+    private waitUntil(cpu: M68k, next: number, vdp: boolean) {
+        const ticks = Math.ceil((next - this.now()) / M68K_TICK) * M68K_TICK;
+        if (vdp) this.vdp.stall(ticks);
+        this.waitTicks += ticks;
+        cpu.clocks += ticks / M68K_TICK;
+        this.arbiter.extendMain(this.now());
+        this.syncDevices(this.now());
     }
 
     private record(access: BusAccess["access"], width: 8 | 16, address: number, value: number): void {
@@ -176,7 +182,7 @@ export class MainBus {
 
     read8(address: number): number {
         address &= ADDRESS_MASK;
-        this.sync(address);
+        this.sync(address, 8);
         const value = this.value(address, 8, "read");
         this.record("read", 8, address, value);
         return value;
@@ -184,7 +190,7 @@ export class MainBus {
 
     read16(address: number, access: ReadKind = "read"): number {
         address &= ADDRESS_MASK;
-        this.sync(address);
+        this.sync(address, 16);
         aligned(address);
         const value = this.value(address, 16, access);
         this.record(access, 16, address, value);
@@ -217,7 +223,7 @@ export class MainBus {
     write8(address: number, value: number): void {
         address &= ADDRESS_MASK;
         value &= 0xff;
-        this.sync(address, true);
+        this.sync(address, 8, true);
         if (address >= RAM_BASE) this.ram[address & 0xffff] = value;
         else this.deviceWrite(address, value, false);
         this.record("write", 8, address, value);
@@ -226,7 +232,7 @@ export class MainBus {
     write16(address: number, value: number): void {
         address &= ADDRESS_MASK;
         aligned(address);
-        this.sync(address, true);
+        this.sync(address, 16, true);
         value &= 0xffff;
         if (address >= RAM_BASE) {
             const offset = address & 0xffff;
@@ -243,6 +249,6 @@ export class MainBus {
         this.audio.syncState(s);
         this.sound.syncState(s);
         this.arbiter.syncState(s);
-        this.memory.syncState?.(s);
+        this.memory.syncState?.(s, this.now());
     }
 }

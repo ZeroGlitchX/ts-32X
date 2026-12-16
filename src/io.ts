@@ -1,6 +1,6 @@
 /** Emulates the console version register, controller handshakes and serial port latches. */
 import type { State } from "./state.js";
-import { NTSC, type Timing } from "./region.js";
+import { JAPAN, NTSC, type Timing } from "./region.js";
 
 export type Button = "up" | "down" | "left" | "right" | "a" | "b" | "c" | "start" | "x" | "y" | "z" | "mode";
 export type Pad = Partial<Record<Button, boolean>>;
@@ -45,7 +45,7 @@ export class IO {
     }
 
     read(reg: number, tick = 0): number {
-        if (!reg) return this.timing.standard === "PAL" ? 0xe0 : 0xa0; // Overseas, no CD, revision 0
+        if (!reg) return this.timing === JAPAN ? 0x20 : this.timing.standard === "PAL" ? 0xe0 : 0xa0;
         if (reg >= 7) return this.serial[reg - 7];
         if (reg >= 4) return this.direction[reg - 4];
         const index = reg - 1;

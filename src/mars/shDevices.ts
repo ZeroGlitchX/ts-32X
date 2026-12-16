@@ -1,4 +1,5 @@
 /** Per-processor SH7604 cache, timer, signed division, interrupt priorities and DMA. */
+import type { State } from "../state.js";
 import type { Sh2, ShBus, Size } from "./sh2.js";
 
 export function get(view: DataView, p: number, size: Size): number {
@@ -11,6 +12,7 @@ export function put(view: DataView, p: number, size: Size, v: number) {
     else view.setUint8(p, v);
 }
 
+const watchdogRates = [2, 64, 128, 256, 512, 1024, 4096, 8192];
 const rates = [8, 32, 128, 0];
 const steps = [0, 1, -1, 0];
 const widths = [1, 2, 4, 4] as const;
@@ -24,17 +26,54 @@ export class ShDevices {
     private readonly regs = new DataView(new ArrayBuffer(512));
     private readonly compare = new DataView(new ArrayBuffer(4));
     private last = 0;
+    private watchdogEnd = 0;
+    private overflowRead = false;
+    private resetOverflowRead = false;
     private priority = 0;
     private yieldBus = false;
     private divisionEnd = 0;
     internalIrqs = false;
     dmaActive = false;
 
+    syncState(s: State) {
+        // Preserve noncoherent cache lines and replacement order, including stale data.
+        s.block(this.cache);
+        s.block(this.tags);
+        s.block(this.used);
+        this.serial = s.int(this.serial);
+        this.lastFetch = s.int(this.lastFetch + 1, this.tags.length) - 1;
+        s.block(this.regs);
+        s.block(this.compare);
+        this.last = s.int(this.last);
+        this.priority = s.int(this.priority, 1);
+        this.yieldBus = s.flag(this.yieldBus);
+        this.divisionEnd = s.int(this.divisionEnd);
+        if (s.version >= 2) {
+            this.watchdogEnd = s.int(this.watchdogEnd);
+            this.overflowRead = s.flag(this.overflowRead);
+            this.resetOverflowRead = s.flag(this.resetOverflowRead);
+            if (!!this.watchdogEnd !== !!(this.regs.getUint8(0x80) & 0x20)) {
+                throw new Error("Invalid SH-2 watchdog state");
+            }
+        } else {
+            // Version 1 stored raw write keys instead of timer registers.
+            this.resetWatchdog();
+        }
+        if (s.loading) {
+            if (this.tags.some(tag => tag < -1 || tag > 0x1ffffff) ||
+                this.used.some(age => !Number.isSafeInteger(age) || age < 0 || age > this.serial)) {
+                throw new Error("Invalid SH-2 cache state");
+            }
+            this.updateEnables();
+        }
+    }
+
     /** Recheck the relevant registers on configuration writes and DMA completion. */
     private updateEnables() {
         const r = this.regs, a = r.getUint32(0x18c), b = r.getUint32(0x19c);
         this.dmaActive = (r.getUint32(0x1b0) & 7) === 1 && ((a & 3) === 1 || (b & 3) === 1);
-        this.internalIrqs = !!((r.getUint8(0x10) & 14) || (r.getUint32(0x108) & 2) || ((a | b) & 4));
+        this.internalIrqs = !!((r.getUint8(0x10) & 14) || (r.getUint8(0x80) & 0xa0) ||
+            (r.getUint32(0x108) & 2) || ((a | b) & 4));
     }
 
     reset(start: number, slave = false) {
@@ -48,6 +87,7 @@ export class ShDevices {
         new Uint8Array(this.cache.buffer).fill(0);
         new Uint8Array(this.regs.buffer).fill(0);
         this.regs.setUint32(0x1e0, slave ? 0x83f0 : 0x03f0); // BCR1 identifies the bus master.
+        this.resetWatchdog();
         this.regs.setUint8(0x10, 1);
         this.regs.setUint8(0x17, 0xe0);
         this.compare.setUint32(0, 0xffffffff);
@@ -115,6 +155,62 @@ export class ShDevices {
         r.setUint8(0x11, flags);
     }
 
+    private resetWatchdog() {
+        this.watchdogEnd = 0;
+        this.overflowRead = this.resetOverflowRead = false;
+        this.regs.setUint16(0x80, 0x1800); // WTCSR and WTCNT
+        this.regs.setUint16(0x82, 0x001f); // RSTCSR
+    }
+
+    /** Advance to the next wrap, including any periods skipped while interrupts were masked. */
+    private watchdog(now: number) {
+        const r = this.regs, control = r.getUint8(0x80);
+        if (!(control & 0x20)) return;
+        const rate = watchdogRates[control & 7];
+        if (now >= this.watchdogEnd) {
+            if (control & 0x40) {
+                // Watchdog mode resets the timer itself. Chip reset output is not modeled.
+                const reset = r.getUint8(0x83);
+                this.resetWatchdog();
+                r.setUint8(0x83, reset | 0x80);
+                this.updateEnables();
+                return;
+            }
+            const period = 256 * rate;
+            this.watchdogEnd += (1 + Math.floor((now - this.watchdogEnd) / period)) * period;
+            r.setUint8(0x80, control | 0x80);
+        }
+        r.setUint8(0x81, 256 - Math.ceil((this.watchdogEnd - now) / rate));
+    }
+
+    /** WTCSR and WTCNT share a write address. Only keyed word transfers reach them. */
+    private writeWatchdog(p: number, v: number, now: number) {
+        this.watchdog(now);
+        const r = this.regs, control = r.getUint8(0x80), key = (v >>> 8) & 255;
+        if (p === 0x82) {
+            const reset = r.getUint8(0x83);
+            if (key === 0x5a) r.setUint8(0x83, (reset & 0x9f) | (v & 0x60));
+            if ((v & 0xffff) === 0xa500 && this.resetOverflowRead) {
+                r.setUint8(0x83, reset & 0x7f);
+                this.resetOverflowRead = false;
+            }
+            return;
+        }
+        if (key === 0xa5) {
+            const overflow = this.overflowRead && !(v & 0x80) ? 0 : control & 0x80;
+            this.overflowRead = false;
+            r.setUint8(0x80, overflow | 0x18 | (v & 0x67));
+            if (!(v & 0x20)) r.setUint8(0x81, 0);
+            this.updateEnables();
+            // Acknowledge without disturbing the prescaler if enable and rate are unchanged.
+            if (!((control ^ v) & 0x27)) return;
+        } else if (key === 0x5a) {
+            r.setUint8(0x81, v);
+        } else return;
+        const next = r.getUint8(0x80);
+        this.watchdogEnd = next & 0x20 ? now + (256 - r.getUint8(0x81)) * watchdogRates[next & 7] : 0;
+    }
+
     /** The CPU can execute unrelated instructions while DIVU works. */
     waitForDivision(p: number, now: number) {
         return p >= 0x100 && p < 0x120 ? Math.max(0, this.divisionEnd - now) : 0;
@@ -151,6 +247,11 @@ export class ShDevices {
     }
 
     read(p: number, size: Size, now: number) {
+        if ((p & ~3) === 0x80) {
+            this.watchdog(now);
+            if (p === 0x80 && size === 1) this.overflowRead = !!(this.regs.getUint8(p) & 0x80);
+            if (p === 0x83 && size === 1) this.resetOverflowRead = !!(this.regs.getUint8(p) & 0x80);
+        }
         if ((p & ~7) === 0x118) p -= 8; // DVDNTH/L mirror
         if (p >= 0x10 && p < 0x18) this.timer(now);
         if ((p & ~1) === 0x14 && size !== 4) {
@@ -160,6 +261,10 @@ export class ShDevices {
     }
 
     write(p: number, size: Size, v: number, now: number) {
+        if ((p & ~3) === 0x80) {
+            if (size === 2 && !(p & 1)) this.writeWatchdog(p, v, now);
+            return;
+        }
         if ((p & ~7) === 0x118) p -= 8; // DVDNTH/L mirror
         if (p >= 0x10 && p < 0x18) this.timer(now);
         if ((p & ~1) === 0x14 && size !== 4) {
@@ -193,15 +298,7 @@ export class ShDevices {
     interrupt(cpu: Sh2, level: number, now: number) {
         let vector = 64 + (level >>> 1);
         const r = this.regs;
-        if (r.getUint8(0x10) & 14) {
-            this.timer(now);
-            const pending = r.getUint8(0x10) & r.getUint8(0x11) & 14;
-            const priority = r.getUint8(0x60) & 15;
-            if (pending && priority > level) {
-                level = priority;
-                vector = r.getUint8(pending & 12 ? 0x67 : 0x68) & 127;
-            }
-        }
+        // Equal priorities retain the earlier source in SH7604 table 5.4.
         const ipra = r.getUint8(0xe2), divisionPriority = ipra >>> 4;
         if (divisionPriority > level && now >= this.divisionEnd && r.getUint32(0x108) === 3) {
             level = divisionPriority;
@@ -215,6 +312,21 @@ export class ShDevices {
                     vector = r.getUint32(0x1a0 + i * 8) & 127;
                     break;
                 }
+            }
+        }
+        if (this.watchdogEnd && now >= this.watchdogEnd) this.watchdog(now);
+        const timerPriority = r.getUint8(0xe3) >>> 4;
+        if (timerPriority > level && (r.getUint8(0x80) & 0xc0) === 0x80) {
+            level = timerPriority;
+            vector = r.getUint8(0xe4) & 127;
+        }
+        if (r.getUint8(0x10) & 14) {
+            this.timer(now);
+            const pending = r.getUint8(0x10) & r.getUint8(0x11) & 14;
+            const priority = r.getUint8(0x60) & 15;
+            if (pending && priority > level) {
+                level = priority;
+                vector = r.getUint8(pending & 12 ? 0x67 : 0x68) & 127;
             }
         }
         cpu.setIRQ(level, vector);

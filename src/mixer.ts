@@ -114,8 +114,13 @@ export class Mixer {
         this.fmWrites = s.int(this.fmWrites);
         this.psgWrites = s.int(this.psgWrites);
         this.dacWrites = s.int(this.dacWrites);
+        if (s.kind === "32x" && s.flag(!!this.pwm)) {
+            this.pwm ??= new PwmInput(this.time, this.sampleRate);
+            this.pwm.syncState(s, this.time);
+        }
         // Store only undrained samples. The host playback queue is independent.
         const count = s.int(this.count, this.queue.length);
+        if (count & 1) throw new Error("Invalid stereo queue length");
         if (s.loading) {
             this.count = count;
             this.writeIndex = count % this.queue.length;
@@ -138,6 +143,21 @@ class PwmInput {
     constructor(private last: number, rate: number) {
         this.start = last;
         this.alpha = 1 - Math.exp(-2 * Math.PI * 20 / rate);
+    }
+
+    syncState(s: State, tick: number) {
+        this.last = s.int(this.last, tick);
+        this.start = s.int(this.start, this.last);
+        this.left = s.number(this.left);
+        this.right = s.number(this.right);
+        this.areaL = s.number(this.areaL);
+        this.areaR = s.number(this.areaR);
+        this.dcL = s.number(this.dcL);
+        this.dcR = s.number(this.dcR);
+        if (Math.max(Math.abs(this.left), Math.abs(this.right), Math.abs(this.dcL), Math.abs(this.dcR)) > 1 ||
+            Math.max(Math.abs(this.areaL), Math.abs(this.areaR)) > this.last - this.start + 1e-6) {
+            throw new Error("Invalid PWM mixer state");
+        }
     }
 
     private integrate(tick: number) {

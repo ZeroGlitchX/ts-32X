@@ -1,10 +1,11 @@
 /** Interleave the two SH-2s and translate their local, cache-through and shared bus accesses. */
+import type { State } from "../state.js";
 import type { MarsAdapter } from "./adapter.js";
 import { bootProgram, firmwareView, type MarsFirmware } from "./boot.js";
 import { PWM_INT } from "./pwm.js";
 import { Sh2, type ShBus, type Size } from "./sh2.js";
 import { ShDevices, get, put } from "./shDevices.js";
-import { H_INT, V_INT, videoAddress } from "./videoMemory.js";
+import { H_INT, V_INT, PALETTE, videoAddress } from "./videoMemory.js";
 
 const ROM = 0x02000000, RAM = 0x06000000, COMM = 0x4020;
 
@@ -18,6 +19,15 @@ export class ShPair {
         this.ram = new DataView(adapter.sdram.buffer);
         this.master = new ShSide(this, false, firmware?.master);
         this.slave = new ShSide(this, true, firmware?.slave);
+    }
+
+    syncState(s: State, clock: number) {
+        this.busyUntil = s.int(this.busyUntil);
+        this.master.syncState(s);
+        this.slave.syncState(s);
+        if (this.adapter.released && Math.min(this.master.next, this.slave.next) < clock) {
+            throw new Error("SH-2 clock precedes the adapter");
+        }
     }
 
     release(tick: number) {
@@ -67,6 +77,17 @@ class ShSide implements ShBus {
     constructor(private readonly pair: ShPair, readonly slave: boolean, firmware?: Uint8Array) {
         this.adapter = pair.adapter;
         this.boot = firmware ? firmwareView(firmware, slave ? 1024 : 2048) : bootProgram(slave);
+    }
+
+    syncState(s: State) {
+        this.next = s.int(this.next);
+        this.waits = s.int(this.waits);
+        this.entry = s.optionalInt(this.entry, 0xffffffff);
+        this.mask = s.int(this.mask, 15);
+        this.pending = s.int(this.pending, 15);
+        this.cost = s.int(this.cost);
+        this.cpu.syncState(s);
+        this.devices.syncState(s);
     }
 
     reset(start: number) {
@@ -171,9 +192,7 @@ class ShSide implements ShBus {
         }
         const video = this.video(a);
         if (video !== undefined && !this.adapter.hostVideo) {
-            this.access(size);
-            const tick = Math.floor(this.next * 7 / 3);
-            this.adapter.video.updateFill(tick);
+            const tick = this.videoTick(video, size);
             return this.adapter.video.read(video, size === 1 ? 8 : 16, tick);
         }
         return size === 1 ? 255 : 65535;
@@ -230,11 +249,22 @@ class ShSide implements ShBus {
         if ((a & ~1) === 0x401a) this.adapter.clearCommand(this.slave);
         const video = this.video(a);
         if (video !== undefined && !this.adapter.hostVideo) {
-            this.access(size);
-            const tick = Math.floor(this.next * 7 / 3);
-            this.adapter.video.updateFill(tick);
+            const tick = this.videoTick(video, size);
             this.adapter.video.write(video, size === 1 ? 8 : 16, value, tick);
         }
+    }
+
+    private videoTick(address: number, size: Size) {
+        this.access(size);
+        const tick = Math.floor(this.next * 7 / 3);
+        const video = this.adapter.video;
+        video.updateFill(tick);
+        if (size === 1 || address < PALETTE) return tick;
+        // Check each word at its bus slot, including the second half of a longword.
+        const slot = Math.floor((this.next + this.cost) * 7 / 3);
+        const ready = video.paletteReady(address, slot);
+        if (ready > slot) this.cost = Math.ceil(ready * 3 / 7) - this.next;
+        return ready;
     }
 
     private video(a: number) {

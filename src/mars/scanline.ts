@@ -1,4 +1,5 @@
 /** Decode the selected 32X line table and mix its BGR555 pixels with Genesis foreground coverage. */
+import type { State } from "../state.js";
 import type { Width } from "../videoTiming.js";
 
 const expand = Uint8Array.from({ length: 32 }, (_, v) => (v << 3) | (v >>> 2));
@@ -6,6 +7,13 @@ const expand = Uint8Array.from({ length: 32 }, (_, v) => (v << 3) | (v >>> 2));
 export class MarsScanline {
     private readonly colors = new Uint16Array(320);
     private control = 0;
+
+    syncState(s: State) {
+        // The palette and drawing bank can change between the latch and composition.
+        this.control = s.int(this.control, 0xc3);
+        if (this.control & ~0xc3) throw new Error("Invalid 32X scanline mode");
+        s.block(this.colors);
+    }
 
     latch(y: number, control: number, shift: number, buffer: Uint16Array, palette: Uint16Array) {
         this.control = control;

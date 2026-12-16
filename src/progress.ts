@@ -28,8 +28,6 @@ interface ProgressHost {
 }
 
 export function setupProgress({ restored, configuring }: ProgressHost) {
-    let activeBattery: Battery | undefined;
-    // A 32X session can persist in-game saves before whole-machine snapshots are supported.
     let current: Battery | undefined;
     let quick: Uint8Array | undefined;
     let quickKey: string | undefined;
@@ -40,12 +38,11 @@ export function setupProgress({ restored, configuring }: ProgressHost) {
     }
 
     function attach(battery?: Battery) {
-        activeBattery = battery;
-        current = battery?.machine.adapter ? undefined : battery;
+        current = battery;
         busy = false;
         status.textContent = "";
         if (battery?.warning) notify(battery.warning);
-        const key = current?.machine.saveKey;
+        const key = current?.machine.slotKey;
         if (key !== quickKey) {
             quick = undefined;
             quickKey = key;
@@ -72,12 +69,12 @@ export function setupProgress({ restored, configuring }: ProgressHost) {
             if (write) {
                 const data = machine.saveState();
                 if (!id) quick = data;
-                const persisted = !id || await slots.save(machine.saveKey, id, data);
+                const persisted = !id || await slots.save(machine.slotKey, id, data);
                 if (current !== owner) return;
                 if (id) mark(slot.selectedOptions[0], true);
                 notify(name + (persisted ? " saved" : " saved in this tab only"));
             } else {
-                const data = id ? await slots.load(machine.saveKey, id) : quick;
+                const data = id ? await slots.load(machine.slotKey, id) : quick;
                 if (current !== owner) return;
                 if (!data) return notify(name + " is empty");
                 machine.loadState(data, { preserveBattery: true });
@@ -112,8 +109,8 @@ export function setupProgress({ restored, configuring }: ProgressHost) {
     });
 
     function flush() {
-        const warning = activeBattery?.warning;
-        const message = activeBattery?.flush();
+        const warning = current?.warning;
+        const message = current?.flush();
         if (message && warning !== message) notify(message);
     }
     setInterval(flush, 1000);

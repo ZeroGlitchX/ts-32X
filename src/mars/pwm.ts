@@ -1,4 +1,5 @@
 /** Stereo 32X pulse-width FIFOs, routing, sample clock and SH-2 timer requests. */
+import type { State } from "../state.js";
 export const PWM_INT = 1;
 const FULL = 0x8000, EMPTY = 0x4000;
 
@@ -7,6 +8,14 @@ class PulseQueue {
     private head = 0;
     private count = 0;
     private held?: number;
+
+    syncState(s: State) {
+        s.block(this.data);
+        if (this.data.some(width => width > 4095)) throw new Error("Invalid PWM pulse");
+        this.head = s.int(this.head, 2);
+        this.count = s.int(this.count, 3);
+        this.held = s.optionalInt(this.held, 4095);
+    }
 
     get status() { return this.count === 3 ? FULL : this.count ? 0 : EMPTY; }
 
@@ -43,6 +52,26 @@ export class MarsPwm {
     next = Infinity;
     dreq1 = false;
     output?: (tick: number, left: number, right: number) => void;
+
+    private pulsePeriod() {
+        const l = this.control & 3, r = (this.control >>> 2) & 3;
+        return l === 1 || l === 2 || r === 1 || r === 2 ? (this.cycle - 1) & 0xfff : 0;
+    }
+
+    syncState(s: State, clock: number, latest: number) {
+        this.left.syncState(s);
+        this.right.syncState(s);
+        s.block(this.high);
+        this.control = s.int(this.control, 0xf8f);
+        this.cycle = s.int(this.cycle, 4095);
+        this.timer = s.int(this.timer, this.control >>> 8 || 16);
+        this.dreq1 = s.flag(this.dreq1);
+        const period = this.pulsePeriod();
+        if (s.loading) this.period = period;
+        this.next = period ? s.int(this.next, latest + period) : Infinity;
+        if (this.control & ~0xf8f || !this.timer || this.next <= clock ||
+            (this.dreq1 && !(this.control & 0x80))) throw new Error("Invalid 32X PWM timing");
+    }
 
     read(offset: number, width: 8 | 16) {
         let value: number;
@@ -83,9 +112,7 @@ export class MarsPwm {
         if (reg) this.cycle = value & 0xfff;
         else this.control = sh ? value & 0xf8f : (this.control & 0xf80) | (value & 15);
         if (!(this.control & 0x80)) this.dreq1 = false;
-        const l = this.control & 3, r = (this.control >>> 2) & 3;
-        const enabled = l === 1 || l === 2 || r === 1 || r === 2;
-        const period = enabled ? (this.cycle - 1) & 0xfff : 0;
+        const period = this.pulsePeriod();
         if (oldInterval !== this.control >>> 8 || !this.period) this.timer = this.control >>> 8 || 16;
         if (period !== this.period) {
             this.period = period;

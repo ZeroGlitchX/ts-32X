@@ -1,4 +1,5 @@
 /** Big-endian SH-2 interpreter. One instance owns one register file and its instruction boundaries. */
+import type { State } from "../state.js";
 export type Size = 1 | 2 | 4;
 export interface ShBus {
     fetch16?(address: number): number;
@@ -31,6 +32,30 @@ export class Sh2 {
     lastException?: { vector: number; pc: number };
 
     constructor(readonly bus: ShBus) {}
+
+    syncState(s: State) {
+        s.block(this.r);
+        this.pc = s.int(this.pc, 0xffffffff);
+        this.sr = s.int(this.sr, SR_MASK);
+        if (this.sr & ~SR_MASK) throw new Error("Invalid SH-2 status register");
+        this.pr = s.int(this.pr, 0xffffffff);
+        this.gbr = s.int(this.gbr, 0xffffffff);
+        this.vbr = s.int(this.vbr, 0xffffffff);
+        this.mach = s.int(this.mach, 0xffffffff);
+        this.macl = s.int(this.macl, 0xffffffff);
+        this.cycles = s.int(this.cycles);
+        this.instructions = s.int(this.instructions);
+        this.sleeping = s.flag(this.sleeping);
+        this.branch = s.optionalInt(this.branch, 0xffffffff);
+        this.blocked = s.flag(this.blocked);
+        this.level = s.int(this.level, 16);
+        this.vector = s.int(this.vector, 255);
+        if (s.flag(!!this.lastException)) {
+            const vector = s.int(this.lastException?.vector ?? 0, 255);
+            const pc = s.int(this.lastException?.pc ?? 0, 0xffffffff);
+            if (s.loading) this.lastException = { vector, pc };
+        }
+    }
 
     reset() {
         this.r.fill(0);

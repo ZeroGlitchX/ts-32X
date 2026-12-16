@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Technical notes and references](TECHNICAL.md)
 
-**Milestone 4 complete.** Milestone 5 adds 32X snapshots, regional checks and release testing. The first target is a cartridge-based 32X on an NTSC Genesis. Defer combined Sega CD and 32X titles until the cartridge path works. Keep the emulator in TypeScript throughout.
+**Milestones 0–5 complete.** [Version 1.0.0](https://github.com/ZeroGlitchX/ts-32X/releases/tag/v1.0.0) packages the TypeScript emulator as a single offline HTML file. Combined Sega CD and 32X titles are outside this release.
 
 ## 0. Console and performance baseline
 
@@ -39,7 +39,7 @@
 ## 4. Audio and gameplay
 
 - [x] Implement signed SH-2 division and 68000-to-SH-2 FIFO transfers. Repeat the [Doom, Virtua Fighter and Virtua Racing Deluxe checks](TECHNICAL.md#gameplay-checks).
-- [x] Connect [32X cartridge saves](TECHNICAL.md#cartridge-save-checks) to browser storage. Verify NBA Jam T.E. EEPROM across reset, eject and reload. Keep snapshot slots and quick saves disabled for 32X.
+- [x] Connect [32X cartridge saves](TECHNICAL.md#cartridge-save-checks) to browser storage. Verify NBA Jam T.E. EEPROM across reset, eject and reload. Defer snapshots until Milestone 5.
 - [x] Map validated parallel SRAM through the adapter. Test the odd byte lane, write protection, overlapping ROM and both 68000 cartridge windows.
 - [x] Add stereo PWM, FIFO timing, interrupts and DMA requests to the existing mixer.
 - [x] Exercise gameplay, input, pause, reset and cartridge changes with local titles. Record the region, observed checkpoint and first fault for each run.
@@ -51,11 +51,20 @@
 
 ## 5. Preservation and release
 
-- [ ] Extend versioned snapshots to both SH-2s, shared memory, adapter, video, PWM and pending events. Test replay and rejection of incompatible saves.
-- [ ] Restore mapper and EEPROM protocol state while protecting newer battery data. Test interrupted writes, damaged saves and switching between cartridges in both browser builds.
-- [ ] Verify an in-game save through the NBA Jam T.E. menus. Check the SRAM header, byte lane and saved progress in Knuckles’ Chaotix when a cartridge is available.
-- [ ] Repeat gameplay and timing checks with PWM, save and reload. Check that scheduler and cache optimizations preserve interrupt order and replay results.
-- [ ] Check North American, Japanese and PAL timing and boot behavior. Document tested combinations and remaining gaps.
-- [ ] Verify the single-page app offline, check controller and save behavior after reload, and refresh the console screenshot to the README.
+- [x] Extend versioned snapshots to both SH-2s, shared memory, adapter, video, PWM and pending events. Test replay and rejection of incompatible saves.
+- [x] Restore mapper and EEPROM protocol state while protecting newer battery data. Test interrupted writes, damaged saves and switching between cartridges in both browser builds.
+- [x] Verify an in-game save through the NBA Jam T.E. menus.
+- [x] Repeat gameplay and timing checks with PWM, save and reload. Check that scheduler and cache optimizations preserve interrupt order and replay results.
+- [x] Check North American, Japanese and PAL timing and boot behavior. Document tested combinations and remaining gaps.
+- [x] Verify the single-page app offline, check controller and save behavior after reload, and refresh the README screenshots.
+- [x] Test automatic NTSC-J selection with a Japanese-only retail cartridge.
+- [x] Check the portraits and in-ring characters in [WWF WrestleMania](TECHNICAL.md#gameplay-checks) and replay a match after a save.
+- [x] Check the stage and HUD in Knuckles’ Chaotix during movement and after a browser reload.
+- [x] Verify the [SRAM header, byte lane and saved progress](TECHNICAL.md#cartridge-save-checks) in Knuckles’ Chaotix after clearing Isolated Island.
 
-**Done when** the release candidate matches the tested preview and contains no cartridges, firmware or user data.
+**Verified** — [Ten 120-frame replays](TECHNICAL.md#32x-snapshots) matched after load. All 14 local games passed [startup, reset and restore](TECHNICAL.md#region-and-startup-checks) with both built-in startup and the US BIOS set. Sangokushi IV selected NTSC-J. [Knuckles’ Chaotix](TECHNICAL.md#gameplay-checks) showed both video layers in the preview and standalone builds. A clean build reproduced the [one-page app](TECHNICAL.md#offline-release-checks) without cartridges, firmware, test data or player saves.
+
+### Future checks
+
+- Verify Japanese and European BIOS sets when local dumps are available.
+- Revisit slower games, especially the two Virtua titles, when further profiling is useful. Keep the existing replay and timing checks as the baseline.

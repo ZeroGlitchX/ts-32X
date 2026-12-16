@@ -7,7 +7,7 @@ import type { State } from "./state.js";
 
 export class CartridgeMemory implements BootMemory {
     private readonly rom: Uint8Array;
-    private readonly board;
+    readonly board;
 
     constructor(info: CartridgeInfo, rom: Uint8Array) {
         // Only the mapper can see physical pages beyond the CPU window.

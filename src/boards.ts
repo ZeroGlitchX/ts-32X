@@ -7,6 +7,7 @@ import { acclaimBoard } from "./eeprom.js";
 /** The main CPU, DMA reader and Z80 bank window share one cartridge decoder. */
 export interface CartridgeBoard {
     readonly battery?: Uint8Array;
+    protectPendingWrites?(current: Uint8Array): void;
     syncState?(s: State): void;
     reset?(): void;
     sync?(tick: number): void;

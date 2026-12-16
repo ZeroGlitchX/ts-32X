@@ -12,7 +12,7 @@ The baseline comes from [ts-GEN at 2b64fee](https://github.com/ZeroGlitchX/ts-GE
 | Bus | [Main bus](../src/bus.ts), [Z80 bank window](../src/soundBus.ts) and Genesis VDP DMA share one external device. The SH-2s share ROM, SDRAM, video memory and the communication ports. | Refined arbitration and memory timing. |
 | Video | [Genesis VDP](../src/vdp.ts) and [32X scanline compositor](../src/mars/scanline.ts) run together with timed page fills, buffer swaps and blanking interrupts. | Hardware checks of latch timing and bus stalls. |
 | Audio | [FM and PSG mixer](../src/mixer.ts) for Genesis. The [32X PWM unit](../src/mars/pwm.ts) adds stereo audio, timer interrupts and DMA requests. | Hardware comparison of output levels and filter response. |
-| Browser | [Controls](../src/main.ts) run, pause, reset and eject both cartridge types. Supported SRAM and EEPROM saves persist. | Versioned snapshots for the combined machine. |
+| Browser | [Controls](../src/main.ts) run, pause, reset and eject both cartridge types. Numbered slots, quick states and supported SRAM and EEPROM saves work on both. | More cartridge and browser coverage. |
 
 ## 32X startup checkpoint
 
@@ -74,10 +74,11 @@ The generated test first checks both firmware messages. The 68000 then clears th
 | Cartridge group | Built-in startup, master ticks | Local US BIOS, master ticks |
 | --- | ---: | ---: |
 | Generated diagnostic | 8,680 | Built-in only |
-| Nine NTSC cartridges | 3,235,848–4,360,034 | 30,952,250–53,201,932 |
-| One PAL cartridge | 3,239,166 | 30,576,322 |
+| Eleven US NTSC cartridges | 3,235,848–4,360,034 | 30,952,250–53,201,932 |
+| One Japanese NTSC cartridge | 3,237,458 | 52,243,366 |
+| Two PAL cartridges | 3,239,166–4,358,032 | 30,576,322–32,041,870 |
 
-All ten local cartridges reached both replies and both entry points on cold boot and reset with each startup method. The comparison covers the 68000 checkpoint, tick, communication writes, SH-2 registers, timing counters and SDRAM digest. The built-in run also hashes traced Genesis bus transfers. These measurements end before video or gameplay. Earlier, milestone 1 stopped after eight repeated reads at `$8807C2` from `$A15128` on all ten cartridges.
+All 14 local cartridges reached both replies and both entry points on cold boot and reset with each startup method. The comparison covers the 68000 checkpoint, tick, communication writes, SH-2 registers, timing counters and SDRAM digest. The built-in run also hashes traced Genesis bus transfers. These measurements end before video or gameplay. Earlier, milestone 1 stopped after eight repeated reads at `$8807C2` from `$A15128` on the original ten cartridges.
 
 ## 32X video
 
@@ -95,6 +96,8 @@ Each scanline starts at the **word offset** in the corresponding entry of the di
 [Genesis Mode 5](../src/mode5.ts) outputs a coverage mask for the add-on alongside the final RGB pixels. A backdrop and an opaque tile can have identical RGB values. Only the opaque tile competes with 32X pixels. On an opaque Genesis dot, the 32X wins when the global PRI bit and the color’s high bit differ. Otherwise the Genesis dot wins. On a backdrop dot, any active 32X color wins, including palette entry zero. See [Sega’s priority diagram](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=48).
 
 ### Beam and interrupts
+
+**Palette access.** The [68000 bus](../src/bus.ts) and [both SH-2s](../src/mars/processors.ts) wait for the [next palette access window](../src/mars/videoMemory.ts) when PEN is clear. The 68000 holds the bus and advances the other devices to the first eligible CPU clock. Each SH-2 accounts for the delay in its instruction cost, checking each word of a longword separately. Byte access remains unsupported and FM still controls ownership. This follows [Sega’s palette timing note](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=44). SH-2 timing still uses instruction boundaries, so simultaneous accesses near the closing edge are approximate.
 
 The [adapter scheduler](../src/mars/adapter.ts) advances the SH-2 pair to each horizontal blank and line latch before continuing. Genesis horizontal blank and the 32X interval use separate timing. Both use the same 3,420-master-tick scanline. The model uses 860 ticks of 32X horizontal blank, opens palette access after 24 ticks and samples the line at tick 668. Palette access is also allowed during vertical blank, blank mode and direct color. NTSC uses 224 active lines. PAL can use 224 or 240. The host VDP determines the output height and doubles the rows for interlace. H32 samples and their coverage expand to 320 dots. See [Sega’s timing figures](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=55).
 
@@ -115,7 +118,7 @@ node scripts/mars-pattern.mjs
 node scripts/mars-video.mjs 32x-roms 300
 ```
 
-Open any of the three generated `.32x` files in `dist/patterns/` with **Load ROM**. The second command checks local cartridges separately. All ten produced changing frames in the first 300 frames after the built-in handshake. The first nonuniform image arrived between frames 13 and 176. Samples included the PAL language selector in Darxide and the start prompt in Space Harrier. A logo, menu or animation is evidence of video output only. Input, sustained gameplay and audio sync require separate checks.
+Open any of the three generated `.32x` files in `dist/patterns/` with **Load ROM**. The second command checks local cartridges separately. The original ten cartridges produced changing frames in the first 300 frames after the built-in handshake. The first nonuniform image arrived between frames 13 and 176. Samples included the PAL language selector in Darxide and the start prompt in Space Harrier. A logo, menu or animation is evidence of video output only. Input, sustained gameplay and audio sync require separate checks.
 
 ### Gameplay checks
 
@@ -128,6 +131,16 @@ The local probe runs three NTSC cartridges with the built-in startup. Run `npm r
 | Virtua Racing Deluxe (USA) | Start every 75 frames through 975. Hold B from 1390. | The 68000 stopped at `$8988EC` on the first FIFO word at `$A15112`. | The car accelerates to 248 km/h on Big Forest by frame 1760. |
 
 The probe checks for scene changes and counts adjacent rows with different pixel values in selected regions. In the original Doom capture the sample above the HUD had zero vertical changes. The updated run recorded at least 4,142 in every sampled frame. These checks catch a flat or missing layer. They cannot rule out timing artifacts in other scenes. Offline Chrome also reached all three checkpoints with keyboard input in the single-file build.
+
+**WWF WrestleMania – The Arcade Game (USA).** The Genesis layer drew the arena and stat text while the master SH-2 waited for an interval interrupt before swapping 32X buffers. The game sets the timer to `$F4` with a divisor of 64. After 768 SH-2 clocks the timer requests priority 4, vector `$42`. The handler can now finish the swap.
+
+The local `mars-wrestlemania.mjs` probe compares the final picture with the Genesis image before composition. After 1,950 frames without input, the 32X changed 9,744 pixels inside Razor Ramon’s portrait and 4,032 in the logo area. After 2,700 frames the two wrestler regions contained 1,573 and 1,445 changed pixels. The `--play` route presses Start every 75 frames from 150 through 675 and A from 750 through 1,275, holding each press for five frames. After 1,440 frames both wrestlers appeared in a player-controlled match. Offline Chrome showed identical pictures in the preview and standalone app at four points during the demo, including the stat card and the ring.
+
+**Knuckles’ Chaotix (Japan, USA).** During the first stage the 68000 wrote `$B489` to palette entry zero at `$A15200` while PEN was clear. Dropping that write left the through bit clear. The opaque black 32X background then covered the intact Genesis stage. Waiting for PEN lets the game set the priority bit before the next line. The mixer still treats entry zero as a real color.
+
+Both offline builds showed the stage, player and HUD. In a 320 × 136 strip below the HUD, 33,567 pixels were nonblack before movement and 35,331 after 90 frames of Right. The two builds produced identical RGBA hashes at both checkpoints. Slot 6 reproduced the first image exactly after a page reload and cartridge reselection.
+
+The local `mars-chaotix.mjs` check counts nonblack pixels outside the HUD after entering the first stage with Data 1. The extended `--save` route uses controller inputs for 39,215 frames, checks the scene across palette changes and verifies [cartridge progress](#cartridge-save-checks) in a second session. The development run used checkpoints to replay sections of the route. The battery reload starts from a fresh boot.
 
 Seven more cartridges ran for 480 frames each after built-in startup with no processor faults. The probe pressed Start for five frames every 75 frames from 150 through 375. These short runs establish the last visible screen. They provide no coverage of later levels or menus.
 
@@ -166,7 +179,8 @@ A shared reservation charges one slot per 16-bit external transfer, including ca
 The [SH7604 hardware manual](https://antime.kapsi.fi/sega/files/sh7604.pdf) describes the implemented peripheral subset.
 
 - Each CPU has a private 4 KiB write-through cache with 16-byte lines, two- and four-way modes, replacement controls and purge operations. A write through an uncached alias or the other CPU can leave an old line visible. The cache uses access order for replacement. Address-array programming is pending.
-- The free-running counter supports the three internal prescalers, compares, overflow and interrupt priorities. External clock edges, input capture and watchdog behavior are pending.
+- The free-running counter supports the three internal prescalers, compares, overflow and interrupt priorities. External clock edges and input capture are pending.
+- Each [SH7604 watchdog timer](https://antime.kapsi.fi/sega/files/sh7604.pdf#page=337) supports keyed word writes, eight clock divisors and read-before-clear overflow flags. Interval mode uses the programmed [IPRA priority and VCRWDT vector](https://antime.kapsi.fi/sega/files/sh7604.pdf#page=105). Watchdog mode sets the reset status and stops the timer. Chip reset output and standby recovery remain unimplemented.
 - Each CPU has its own [signed division unit](https://antime.kapsi.fi/sega/files/sh7604.pdf#page=305). A write to `$FFFFFF04` starts 32-bit division. Writing the low 32 bits at `$FFFFFF14` after the high 32 bits at `$FFFFFF10` starts 64-bit division. For a signed 32-bit dividend or a sign-extended equivalent, use truncating division and remainder. Wider dividends still use BigInt. Unrelated instructions can run during the 39 clocks, or six on overflow. Further division register access waits. The result aliases at `$FFFFFF18` and `$FFFFFF1C` agree with [jgenesis](https://github.com/jsgroth/jgenesis/blob/master/cpu/sh2-emu/src/divu.rs). Overflow sets the flag and can request an interrupt. The model saturates the quotient and clears the remainder in both cases. Partial results on interrupt-enabled overflow remain approximate.
 - Each CPU has two auto-request DMA channels, completion interrupts and address alignment checks. Channel 0 also accepts [external requests from the 68000](#transfers-from-the-68000). Command interrupts have separate enables and acknowledgement. Both processors also handle horizontal, vertical and [PWM interrupts](#32x-audio). Channel 1 accepts external PWM requests.
 
@@ -275,18 +289,84 @@ node scripts/mars-saves.mjs
 
 ## Shared resources and state
 
-The browser uses `32x_` keys for preferences and battery data and `ts-32X` for IndexedDB slots. The [binary state codec](../src/state.ts) still identifies Genesis-only data with the `ts-GEN` format tag. Use a distinct versioned format for 32X snapshots and validate every component before replacing the running machine.
+The browser uses `32x_` keys for preferences and battery data and `ts-32X` for IndexedDB slots. The [binary state codec](../src/state.ts) keeps the existing `ts-GEN` formats for Genesis snapshots and battery data. 32X snapshots have a separate version tag.
 
 ### Cartridge save checks
 
-The [adapter](../src/mars/adapter.ts) exposes the selected board’s battery through the [machine API](../src/genesis.ts). [Startup](../src/main.ts) restores the battery before the first cartridge instruction. The [progress controls](../src/progress.ts) attach it after successful startup and flush changes every second, at pause, on reset, on cartridge changes, on eject and on page hide. In local storage the key is `32x_battery/<ROM SHA-256>-32x`. Slots and quick states stay disabled for 32X.
+The [adapter](../src/mars/adapter.ts) exposes the selected board’s battery through the [machine API](../src/genesis.ts). [Startup](../src/main.ts) restores the battery before the first cartridge instruction. The [progress controls](../src/progress.ts) attach it after successful startup and flush changes every second, at pause, on reset, on cartridge changes, on eject and on page hide. In local storage the key is `32x_battery/<ROM SHA-256>-32x`.
 
-- **Serial EEPROM.** The local NBA Jam T.E. cartridge identifies as `T-8104B` and declares `RA` type `$E840`. Its [Acclaim board](../src/eeprom.ts) has 512 bytes. Serial detection precedes parallel RAM detection. A bus test wrote two bytes, started an uncommitted write and verified that a fresh instance restored just the two committed bytes. An instrumented browser check used a test marker in the real cartridge’s EEPROM buffer. A save through the game’s menus remains unverified.
-- **Parallel SRAM.** The adapter uses the [Genesis board validator](../src/boards.ts) to check the type, range and byte lanes. Bit 0 at `$A130F1` selects RAM and bit 1 blocks writes. A generated cartridge with odd-byte `$F820` RAM at `$200001–$2003FF` exercises the [RV and banked windows](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=16), overlapping ROM and write protection. A second test shares both lanes with the SH-2s when [RV](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=18) is clear. [MAME lists SRAM for Chaotix](https://github.com/mamedev/mame/blob/master/hash/32x.xml). No local cartridge was available to confirm its wiring or save behavior.
+- **Serial EEPROM.** The local NBA Jam T.E. cartridge identifies as `T-8104B` and declares `RA` type `$E840`. Its [Acclaim board](../src/eeprom.ts) has 512 bytes. Serial detection precedes parallel RAM detection. A bus test wrote two bytes, started an uncommitted write and verified that a fresh instance restored just the two committed bytes. An instrumented browser check used a test marker in the real cartridge’s EEPROM buffer. A separate record-keeping test entered `ABC` in the game and shortened the quarter clock in temporary emulated RAM. The unmodified game wrote a record when the match ended. After importing the resulting battery into fresh offline profiles and reloading the cartridge, both builds showed `ABC` with zero wins and one loss in **Options → View / Delete Records**. This verifies the record path without testing full-length quarters.
+- **Parallel SRAM.** The adapter uses the [Genesis board validator](../src/boards.ts) to check the type, range and byte lanes. Bit 0 at `$A130F1` selects RAM and bit 1 blocks writes. A generated cartridge with odd-byte `$F820` RAM at `$200001–$2003FF` exercises the [RV and banked windows](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=16), overlapping ROM and write protection. A second test shares both lanes with the SH-2s when [RV](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=18) is clear. The local Knuckles’ Chaotix cartridge confirms the same odd-byte address range, consistent with [MAME’s board list](https://github.com/mamedev/mame/blob/master/hash/32x.xml).
+- **Knuckles’ Chaotix.** The `MK-84503-00` image declares `RA` type `$F820` at `$200001–$2003FF`, giving 512 bytes on the odd lane. With built-in startup, select Data 1 and Auto. After clearing Isolated Island with 47 rings, the game changed 14 bytes across two matching 256-byte halves. A fresh machine loaded just the battery save. Data 1 showed 9 minutes 51 seconds and all five attractions at Level 1. Resuming through Player Select reached the Exit and Play signs at World Entrance. A separate run with 107 rings reached the 3D Special Stage.
 
-In both offline browser builds the generated SRAM counter and the NBA Jam marker survived reset, eject and a fresh page load. A damaged save stayed untouched. Returning to a Genesis cartridge restored slot access.
+In both offline browser builds the generated SRAM counter and the NBA Jam marker survived reset, eject and a fresh page load. A damaged battery stayed untouched. An older numbered slot restored the SRAM control latch and write protection while keeping newer progress. An EEPROM transaction test restored the bus phase and pending page. On a protected load, a later STOP commits only those queued bytes whose original value still matches current storage.
 
-**Milestone 5** covers whole-machine snapshots. Capture mapping latches and the EEPROM transaction in progress separately from committed battery data. Verify that loading an older slot preserves newer in-game progress, damaged or unrelated saves leave the running machine intact, and replay reproduces pending peripheral events.
+### 32X snapshots
+
+The `ts-32X/state/2` format starts with a SHA-256 checksum. Version 1 slots still load with both watchdog timers reset. A slot saved while WrestleMania was waiting for the missing interrupt can remain stuck. Restart that cartridge before making a new save. Genesis slots and cartridge battery formats are unchanged. The [loader](../src/genesis.ts) verifies the version, normalized ROM identity, region, sample rate and startup method. Local firmware sets use a digest of the three images in vector, master and slave order. Slots use the same identifiers. Firmware is supplied by the active session. Only an override of the writable horizontal interrupt vector needs to be saved.
+
+A load constructs a separate machine without running its reset sequence. It validates device fields, deadlines and the exact payload length before replacing the running machine. A failed load leaves the current machine and battery intact. The browser always preserves the active cartridge battery. The core also allows a full restore for deterministic replay.
+
+| Component | State needed to resume |
+| --- | --- |
+| [SH-2 pair](../src/mars/processors.ts) | Registers, pending branch and interrupt state, sleep, instruction and cycle counters, shared bus reservation, overshoot and each processor’s next clock |
+| [On-chip devices](../src/mars/shDevices.ts) | Cache data, tags, replacement order, last fetch, free-running timer, watchdog deadline and overflow reads, division completion, DMA channels and bus yield. Interrupt and DMA enables are recalculated from registers. |
+| [Adapter](../src/mars/adapter.ts) | SDRAM, communication ports, system registers, bank controls, DREQ0 FIFO including staged high byte, board latches and serial transaction |
+| [Video](../src/mars/videoMemory.ts) | Both banks, palette, pending selection, fill target and progress, next beam event, latched colors and priority. A 256-dot Genesis line keeps its expanded 320-dot output pitch. |
+| [PWM](../src/mars/pwm.ts) and [mixer](../src/mixer.ts) | Pulse queues, held levels, timer, DREQ1, next pulse and the partial sample and filter history. Undrained samples survive. The browser discards its old playback queue. |
+
+**Replay check.** With built-in startup, run to the listed frame and advance another 5.13 ms. Save, run 120 frames, load and repeat the inputs. The two runs matched the SHA-256 digests of the full RGBA and stereo sample streams, the SH-2 interrupt and exception trace and the final serialized machine. A separate check compared the immediate re-save byte for byte. These checks test determinism within this emulator.
+
+| Cartridge | Mode | First frame | SH-2 exception and interrupt entries per run |
+| --- | --- | ---: | ---: |
+| Doom | NTSC | 850 | 14,767 |
+| Virtua Fighter | NTSC | 980 | 22,090 |
+| Virtua Racing Deluxe | NTSC | 1,500 | 0 |
+| Darxide | PAL | 380 | 13,329 |
+| Space Harrier | NTSC-J override | 420 | 32,336 |
+| NBA Jam T.E. | NTSC | 1,620 | 33,188 |
+| Knuckles’ Chaotix | NTSC | 1,050 | 44,062 |
+| Sangokushi IV | NTSC-J | 480 | 44,231 |
+| Stellar Assault | PAL | 540 | 238 |
+| WWF WrestleMania – The Arcade Game | NTSC | 1,440 | 9,329 |
+
+**Version 1 compatibility.** For each of the 14 local cartridges, the previous build produced a save just after the SH-2 handshake. The current build loaded each one, reproduced the next frame and audio block, then wrote and reloaded a byte-identical version 2 snapshot.
+
+**Timing after load with version 1 snapshots.** Offline Chrome 159.0.8154.58 on the Ryzen 7 260 saved and loaded once at the start of each [120-frame timing window](#milestone-4-measurements), then timed core execution and audio draining. The two Virtua titles still exceeded the NTSC frame budget. These are individual runs. The save and load timings exclude IndexedDB and presentation.
+
+| Game | State bytes | Save | Load | Median frame | 95th percentile |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Doom | 971,727 | 6.3 ms | 5.5 ms | 14.5 ms | 14.8 ms |
+| Virtua Fighter | 971,719 | 6.4 ms | 5.4 ms | 24.1 ms | 25.1 ms |
+| Virtua Racing Deluxe | 971,904 | 6.6 ms | 5.3 ms | 23.2 ms | 23.9 ms |
+
+### Region and startup checks
+
+[Region selection](../src/region.ts) keeps US NTSC for US-compatible images, selects PAL for European-only images and identifies Japanese-only 32X headers as domestic NTSC. Japan and the US use the same clock and 262 scanlines. The [version port](../src/io.ts) distinguishes domestic and export hardware at `$A10001`, following [Sega’s software manual](https://nemesis.hacking-cult.org/MegaDrive/Documentation/GenesisSoftwareManual.pdf#page=143). The model returns `$20` for Japan, `$A0` for the US and `$E0` for PAL export hardware.
+
+All 14 local cartridges passed cold boot, reset and a snapshot immediately after the two SH-2 replies with both built-in startup and the local US BIOS set. Each first frame, audio block and resulting state matched after restore. Darxide and Stellar Assault ran with PAL timing. Sangokushi IV selected NTSC-J from its Japanese-only header. Space Harrier used the core’s `region: "japan"` override with a dual-region cartridge and built-in startup. Only US BIOS files were available. Japanese and European BIOS sets remain untested.
+
+### Offline release checks
+
+The preview and single-file build each restored the exact Sunset Gate image from a quick state and a numbered slot. The slot survived page reload and restored while paused and while playing. A simulated USB controller remap survived reload. Checks also covered switching to Genesis, corrupt slots, per-cartridge isolation and battery preservation. The [standby screenshot](console.png) matched both fresh captures at 1280 × 720. The [Genesis baseline](#milestone-0-measurements) reproduced the original 121-frame digest with zero late audio submissions in 600 updates.
+
+An isolated build with only the source, HTML, CSS, assets, dependencies, configuration and packaging script produced a byte-identical preview bundle and 253,288-byte standalone app. SHA-256 for the local HTML was `11fbdd1fc309a0d07e59bcc33c25b24fbe9d80d8fcdea3f40bff5318a552f1d8`.
+
+In the development workspace, build first and run the following with local files and Playwright available. The second startup command looks for all three BIOS files in the supplied directory.
+
+```sh
+npm run build:app
+node scripts/mars-startup.mjs 32x-roms
+node scripts/mars-startup.mjs 32x-roms bios
+node scripts/mars-replay.mjs 32x-roms
+node scripts/mars-chaotix.mjs 32x-roms
+node scripts/mars-chaotix.mjs 32x-roms --save
+node scripts/mars-wrestlemania.mjs 32x-roms
+node scripts/mars-wrestlemania.mjs 32x-roms --play
+node scripts/mars-timing.mjs 32x-roms
+node scripts/mars-saves.mjs
+node scripts/mars-offline.mjs
+```
 
 ## Checking results
 

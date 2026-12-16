@@ -3,16 +3,17 @@ import { hash } from "fast-sha256";
 
 const LIMIT = 8 * 1024 * 1024;
 const DIGEST = 32;
-const VERSION = 1;
+const MARS_VERSION = 2;
 
 // Device methods traverse the same fields in both directions. Only a fresh machine reads a snapshot.
 export class State {
     readonly loading: boolean;
+    readonly version: number;
     private data: Uint8Array;
     private view: DataView;
     private offset = 0;
 
-    constructor(kind: "state" | "battery", cartridge: string, source?: Uint8Array) {
+    constructor(readonly kind: "state" | "battery" | "32x", cartridge: string, source?: Uint8Array) {
         this.loading = source !== undefined;
         if (source !== undefined) {
             if (!(source instanceof Uint8Array) || source.length <= DIGEST || source.length > LIMIT) {
@@ -20,9 +21,17 @@ export class State {
             }
             this.data = source.subarray(DIGEST);
             if (hash(this.data).some((v, i) => source[i] !== v)) throw new Error("Save checksum mismatch");
-        } else this.data = new Uint8Array(kind === "state" ? 512 * 1024 : 1024);
+        } else {
+            // Reserve space for both 32X banks and a partially drawn frame alongside the last picture.
+            const kb = kind === "32x" ? 1280 : kind === "state" ? 512 : 1;
+            this.data = new Uint8Array(kb * 1024);
+        }
         this.view = new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
-        this.expect("ts-GEN/" + kind + "/" + VERSION, "Unsupported save version");
+        const prefix = kind === "32x" ? "ts-32X/state/" : "ts-GEN/" + kind + "/";
+        const latest = kind === "32x" ? MARS_VERSION : 1;
+        this.version = this.loading ? this.data[prefix.length] - "0".charCodeAt(0) : latest;
+        if (this.version < 1 || this.version > latest) throw new Error("Unsupported save version");
+        this.expect(prefix + this.version, "Unsupported save version");
         this.expect(cartridge, "Save belongs to another cartridge");
     }
 
@@ -60,6 +69,10 @@ export class State {
         const n = this.number(value);
         if (!Number.isSafeInteger(n) || n < 0 || n > max) throw new Error("Invalid save integer");
         return n;
+    }
+
+    optionalInt(value: number | undefined, max = Number.MAX_SAFE_INTEGER): number | undefined {
+        return this.flag(value !== undefined) ? this.int(value ?? 0, max) : undefined;
     }
 
     flag(value: boolean): boolean {

@@ -21,9 +21,11 @@ export interface BootMemory {
     peek(address: number, width: 8 | 16): number | undefined;
     read(address: number, width: 8 | 16, master: ReadMaster, tick: number, kind: ReadKind): number | undefined;
     write(address: number, width: 8 | 16, value: number, master: WriteMaster, tick: number): boolean;
+    // Earliest completion of a 68000 word transfer in the $A1xxxx I/O window.
+    ioWordReady?(address: number, tick: number): number;
     sync?(tick: number): void;
     composeLine?(pixels: Uint8Array, row: number, width: Width, opaque: Uint8Array, tick: number): void;
     delayDMA?(address: number): boolean;
     reset?(): void;
-    syncState?(state: State): void;
+    syncState?(state: State, tick: number): void;
 }

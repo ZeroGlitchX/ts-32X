@@ -1,11 +1,12 @@
-/** Assembles a Genesis or 32X cartridge session and manages cartridge saves and Genesis snapshots. */
+/** Assembles a Genesis or 32X cartridge session and manages cartridge saves and whole-machine snapshots. */
+import { hash } from "fast-sha256";
 import { parseCartridge, type LoadOptions, type RomInput } from "./cartridge.js";
 import { cartridgeBoard } from "./boards.js";
 import { CartridgeMemory } from "./cartridgeMemory.js";
 import type { MarsFirmware } from "./mars/boot.js";
 import { MarsAdapter } from "./mars/adapter.js";
 import { Machine, type Hooks } from "./machine.js";
-import { selectTiming, type Region, type Timing } from "./region.js";
+import { JAPAN, selectMarsTiming, selectTiming, type Region, type Timing } from "./region.js";
 import { State } from "./state.js";
 
 export type { Trace } from "./machine.js";
@@ -17,16 +18,27 @@ interface BootOptions extends LoadOptions {
 
 function assemble(image: ReturnType<typeof parseCartridge>, timing: Timing, hooks: Hooks, state?: State, firmware?: MarsFirmware) {
     if (firmware && !image.info.mars) throw new Error("32X firmware requires a 32X cartridge");
-    const adapter = image.info.mars ? new MarsAdapter(image.rom, timing, firmware, cartridgeBoard(image.info, image.rom)) : undefined;
+    const adapter = image.info.mars
+        ? new MarsAdapter(image.rom, timing, firmware, cartridgeBoard(image.info, image.rom))
+        : undefined;
     const memory = adapter ?? new CartridgeMemory(image.info, image.rom);
     const core = new Machine({ timing, memory }, hooks, state);
     if (adapter) adapter.pwm.output = (tick, left, right) => core.audio.writePWM(tick, left, right);
-    return { image, adapter, memory, core };
+    return { image, adapter, memory, core, firmware };
 }
 
 function boot(input: RomInput, options: BootOptions, hooks: Hooks) {
     const image = parseCartridge(input, options);
-    return assemble(image, selectTiming(image.info.header?.region, options.region), hooks, undefined, options.firmware);
+    const select = image.info.mars ? selectMarsTiming : selectTiming;
+    const machine = assemble(image, select(image.info.header?.region, options.region), hooks, undefined, options.firmware);
+    // A restore rebuilds the immutable boot ROMs. Keep the caller's buffers out of that path.
+    if (options.firmware) {
+        const { vectors, master, slave } = options.firmware;
+        machine.firmware = {
+            vectors: new Uint8Array(vectors), master: new Uint8Array(master), slave: new Uint8Array(slave)
+        };
+    }
+    return machine;
 }
 
 /** Cartridge entry point. The host owns file I/O and any trace storage. */
@@ -64,6 +76,21 @@ export class Genesis {
         return this.cartridge.sha256 + "-" + this.cartridge.mapper;
     }
 
+    get standard() { return this.timing === JAPAN ? "NTSC-J" : this.timing.standard; }
+
+    /** Keep battery data shared, but isolate slots with incompatible boot ROMs and clocks. */
+    get slotKey(): string {
+        if (!this.adapter) return this.saveKey;
+        return [this.saveKey, this.standard, this.audio.sampleRate, this.bootId].join("/");
+    }
+
+    private get bootId(): string {
+        const bios = this.machine.firmware;
+        if (!bios) return "built-in";
+        const digest = hash(new Uint8Array([...bios.vectors, ...bios.master, ...bios.slave]));
+        return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+    }
+
     /** Persistent cartridge data excludes port latches and pending EEPROM writes. */
     saveBattery(): Uint8Array | undefined {
         const bytes = this.machine.memory.battery;
@@ -85,9 +112,9 @@ export class Genesis {
     }
 
     private snapshot(source?: Uint8Array): State {
-        if (this.adapter) throw new Error("32X snapshots are not supported yet");
-        const state = new State("state", this.saveKey, source);
-        state.expect(this.timing.standard + "/" + this.audio.sampleRate, "Different video region or audio sample rate");
+        const state = new State(this.adapter ? "32x" : "state", this.saveKey, source);
+        state.expect(this.standard + "/" + this.audio.sampleRate, "Different video region or audio sample rate");
+        if (this.adapter) state.expect(this.bootId, "Different 32X BIOS set or startup method");
         return state;
     }
 
@@ -102,10 +129,17 @@ export class Genesis {
     loadState(data: Uint8Array, { preserveBattery = false } = {}): void {
         if (!(data instanceof Uint8Array)) throw new Error("Invalid save state");
         const state = this.snapshot(data);
-        const candidate = assemble(this.machine.image, this.timing, this.hooks, state);
+        const candidate = assemble(this.machine.image, this.timing, this.hooks, state, this.machine.firmware);
         state.finish();
+        if (candidate.adapter && this.adapter) {
+            candidate.adapter.onCommunicationRead = this.adapter.onCommunicationRead;
+            candidate.adapter.onCommunicationWrite = this.adapter.onCommunicationWrite;
+        }
         const battery = this.machine.memory.battery;
-        if (preserveBattery && battery) candidate.memory.battery!.set(battery);
+        if (preserveBattery && battery) {
+            candidate.memory.board?.protectPendingWrites?.(battery);
+            candidate.memory.battery!.set(battery);
+        }
         this.machine = candidate;
     }
 }

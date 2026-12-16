@@ -41,6 +41,10 @@ export class AcclaimBoard {
 
     get battery() { return this.chip.bytes; }
 
+    protectPendingWrites(current: Uint8Array) {
+        this.chip.protectPendingWrites(current);
+    }
+
     syncState(s: State): void {
         this.romSelected = s.flag(this.romSelected);
         this.chip.syncState(s);
@@ -64,6 +68,13 @@ class SerialMemory {
 
     constructor(size: number, private readonly pageSize: number) {
         this.bytes = new Uint8Array(size).fill(0xff);
+    }
+
+    // A STOP after loading an old slot must not commit a queued byte over newer progress.
+    protectPendingWrites(current: Uint8Array) {
+        for (const at of this.pending.keys()) {
+            if (current[at] !== this.bytes[at]) this.pending.delete(at);
+        }
     }
 
     get output(): number { return this.data & this.released; }
@@ -127,12 +138,12 @@ class SerialMemory {
 
     syncState(s: State): void {
         s.block(this.bytes);
-        this.address = s.number(this.address);
-        this.bits = s.number(this.bits);
-        this.shift = s.number(this.shift);
-        this.released = s.number(this.released);
-        this.clock = s.number(this.clock);
-        this.data = s.number(this.data);
+        this.address = s.int(this.address, this.bytes.length - 1);
+        this.bits = s.int(this.bits, 9);
+        this.shift = s.int(this.shift, 511);
+        this.released = s.int(this.released, 1);
+        this.clock = s.int(this.clock, 1);
+        this.data = s.int(this.data, 1);
         this.phase = s.choice(this.phase, ["idle", "control", "address", "write", "read"]);
         const entries = [...this.pending];
         const count = s.int(entries.length, this.pageSize);

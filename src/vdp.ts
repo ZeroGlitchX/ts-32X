@@ -439,7 +439,7 @@ export class Vdp {
         }
         // A partially rendered frame may coexist with the last completed frame during active video.
         if (s.flag(!!this.pixels.length)) {
-            if (s.loading) this.pixels = new Uint8Array(this.width * this.height * 4);
+            if (s.loading) this.pixels = new Uint8Array(this.pitch * this.height * 4);
             s.block(this.pixels);
         }
         if (s.flag(!!this.frame)) {

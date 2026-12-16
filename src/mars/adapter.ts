@@ -1,4 +1,5 @@
 /** Maps the 32X cartridge, host control lines and shared memory on the Genesis bus. */
+import type { State } from "../state.js";
 import { firmwareView, type MarsFirmware } from "./boot.js";
 import { MarsPwm } from "./pwm.js";
 import { ShPair } from "./processors.js";
@@ -39,6 +40,7 @@ export class MarsAdapter implements BootMemory {
     readonly pwm = new MarsPwm();
     private readonly vectors = new DataView(new ArrayBuffer(256));
     private readonly rom: DataView;
+    private readonly initialHint: number;
     private readonly system = new DataView(new ArrayBuffer(REGISTER_MASKS.length * 2));
 
     // DREQ0 uses two four-word banks. Only release a bank after the fourth read.
@@ -55,6 +57,7 @@ export class MarsAdapter implements BootMemory {
         this.processors = new ShPair(this, this.rom, firmware);
         if (firmware) {
             this.vectors = firmwareView(firmware.vectors, 256);
+            this.initialHint = this.vectors.getUint32(0x70);
             return;
         }
         // After ADEN the adapter redirects exceptions to six-byte cartridge jump slots.
@@ -62,6 +65,7 @@ export class MarsAdapter implements BootMemory {
         for (let n = 1; n < 48; n++) {
             if (n !== 28) this.vectors.setUint32(n * 4, 0x880200 + (n - 1) * 6);
         }
+        this.initialHint = this.vectors.getUint32(0x70);
         // Cartridge bank service at $C0. The caller supplies the port in A1 and data in D0.
         // Keep execution in the vector window while RV temporarily moves the cartridge.
         const service = [
@@ -71,6 +75,36 @@ export class MarsAdapter implements BootMemory {
             0x4e75                    // RTS
         ];
         service.forEach((word, i) => this.vectors.setUint16(0xc0 + 2 * i, word));
+    }
+
+    syncState(s: State, tick: number) {
+        if (s.loading) this.tick = tick;
+        else if (tick !== this.tick) throw new Error("32X adapter is out of sync");
+        s.block(this.system);
+        s.block(this.bankControl);
+        s.block(this.communication);
+        s.block(this.sdram);
+        // Only the horizontal interrupt vector is writable. BIOS contents stay session-local.
+        const hint = this.vectors.getUint32(0x70);
+        const override = s.optionalInt(hint === this.initialHint ? undefined : hint, 0xffffffff);
+        if (s.loading && override !== undefined) this.vectors.setUint32(0x70, override);
+        s.block(this.fifo);
+        this.fifoHead = s.int(this.fifoHead, 7);
+        this.fifoCount = s.int(this.fifoCount, 8 - (this.fifoHead & 3));
+        this.fifoHigh = s.int(this.fifoHigh, 0xff00);
+        if ((this.fifoHigh & 255) || !(this.system.getUint16(0) & REN)) throw new Error("Invalid 32X port state");
+        // Length is aligned only on the producer's initial write. Partial banks decrement by one.
+        for (let reg = 0; reg < LENGTH; reg += 2) {
+            const allowed = REGISTER_MASKS[reg >>> 1] | (reg === 0 ? REN : 0);
+            if (this.system.getUint16(reg) & ~allowed) throw new Error("Invalid 32X system register");
+        }
+        this.board?.syncState?.(s);
+        const clock = Math.floor(this.tick * 3 / 7);
+        this.processors.syncState(s, clock);
+        this.video.syncState(s, this.tick);
+        // A register write from an SH-2 can use its instruction boundary beyond the host tick.
+        const { master, slave } = this.processors;
+        this.pwm.syncState(s, clock, Math.max(clock, master.next, slave.next));
     }
 
     get enabled() { return !!(this.system.getUint16(0) & ADEN); }
@@ -144,6 +178,10 @@ export class MarsAdapter implements BootMemory {
 
     setVideoOwner(sh: boolean) {
         this.system.setUint16(0, (this.system.getUint16(0) & ~FM) | (sh ? FM : 0));
+    }
+
+    ioWordReady(address: number, tick: number) {
+        return this.hostVideo ? this.video.paletteReady(address, tick) : tick;
     }
 
     peek(address: number, width: Width) {

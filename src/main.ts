@@ -200,7 +200,7 @@ async function selectROM(files: File[]) {
         find("#info-title").title = file.name;
         const { layout, sizeBytes, warnings } = candidate.cartridge;
         const metadata = find("#metadata");
-        const standard = candidate.timing.standard;
+        const standard = candidate.standard;
         if (boot) {
             metadata.textContent = "32X · " + standard;
             metadata.title = [firmware ? "Local BIOS" : "Built-in startup",
