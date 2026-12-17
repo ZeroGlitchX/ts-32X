@@ -36,6 +36,12 @@ Reopen the same ROM in the same browser profile and app location. 32X slots also
 
 </details>
 
+## Inside ts-32X
+
+![The 32X adapter connects the Genesis processors to two SH-2s. The emulator combines both video layers and mixes PWM with Genesis audio.](assets/32x-architecture.svg)
+
+A 32X cartridge starts two SH-2 processors alongside the Genesis 68000 and Z80. The [scanline compositor](src/mars/scanline.ts) resolves priority between the two video layers. The [audio mixer](src/mixer.ts) adds the 32X stereo signal.
+
 ## Optional 32X BIOS files
 
 Loading a cartridge by itself uses original [SH-2 startup programs](src/mars/boot.ts) included in the emulator. To run your own BIOS dumps, select or drop **four files together**. Include the cartridge, the 256-byte 68000 vector ROM, the 2,048-byte master SH-2 BIOS and the 1,024-byte slave SH-2 BIOS. The app checks sizes and reset vectors. BIOS execution takes longer while the processors initialize memory and check the cartridge.
