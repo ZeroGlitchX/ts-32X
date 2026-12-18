@@ -48,9 +48,9 @@ Loading a cartridge by itself uses original [SH-2 startup programs](src/mars/boo
 
 The BIOS files stay in memory for that session, including Reset. Eject or load another cartridge to clear them. The app never uploads them or saves them in browser storage.
 
-## Build the preview from source
+## Build from source
 
-Use Node.js 22 and npm. From the project root, run
+Use Node.js 22 and npm. From the root of a fresh clone of `main`, run
 
 ```sh
 npm ci
@@ -58,16 +58,18 @@ npm run typecheck
 npm run build
 ```
 
-Open [index.html](index.html) in a browser. Rebuild after changing the TypeScript source.
+Open **`dist/ts-32X.html`** directly in a browser or copy it to another computer. The [packager](scripts/build-app.mjs) embeds the code, styles, font, artwork and license notices. The same offline page is available at `dist/app/index.html`.
+
+For development, open [index.html](index.html). Run `npm run build:preview` to refresh just the preview after editing [src/](src/). Run `npm run build` to refresh the preview and both standalone files.
+
+The existing `npm run build:app` command remains an alias for `npm run build`.
 
 ### Standby artwork
 
 Edit the 320 × 224 [PNG master](assets/standby.png) and export [standby.webp](assets/standby.webp) at the same dimensions. You can choose your own compression in an image editor. For a lossless export, `npm run build:art` uses ImageMagick 7 with WebP support. It checks the dimensions and pixels before replacing the WebP.
 
-Reload `index.html` to see an edited WebP. The preview reads it directly and the local standalone packager embeds its bytes unchanged. Normal builds leave both assets untouched.
+Reload `index.html` to see an edited WebP. The preview reads it directly and the standalone packager embeds its bytes unchanged. Normal builds leave both assets untouched.
 
 ## Local files
 
-Keep your own cartridge dumps in `32x-roms/` and any firmware in `bios/`. No games or firmware are included. Git also ignores `scripts/`, `tests/`, dependencies and generated output.
-
-The preview builds from the tracked files alone. The development workspace also has local tools for `npm test`, diagnostics and `npm run build:app`, which produces `dist/ts-32X.html`. For the packaged app, use the [GitHub release](https://github.com/ZeroGlitchX/ts-32X/releases/latest).
+Keep your own cartridge dumps in `32x-roms/` and any firmware in `bios/`. No games or firmware are included. The test suite and diagnostic scripts stay local. Git ignores these tools, dependencies and generated output.

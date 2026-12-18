@@ -35,8 +35,6 @@ reports/
 
 # Dependencies, generated output and local configuration
 node_modules/
-tests/
-scripts/
 dist/
 .cache/
 coverage/
@@ -45,3 +43,8 @@ coverage/
 .env
 .env.*
 .DS_Store
+
+# Keep diagnostics local and ship the standalone packager.
+tests/
+/scripts/*
+!/scripts/build-app.mjs

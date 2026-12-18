@@ -279,7 +279,7 @@ The final build matched the unoptimized PWM reference across all 3,982 frames of
 
 The two adaptive samples had no queue restarts or overlaps. A late block means submission after the previous block’s scheduled end. This measures the browser queue only. The [Genesis reference](#milestone-0-measurements) still produced its original 121-frame digest with zero late blocks across 600 live updates.
 
-To repeat the live checks in the development workspace, build both pages with `npm run build:app`, supply the local cartridges and make Playwright available to Node. The last two arguments are the warm-up and measurement lengths in audio blocks. The probes use separate offline contexts.
+To repeat the live checks in the development workspace, build both pages with `npm run build`, supply the local cartridges and make Playwright available to Node. The last two arguments are the warm-up and measurement lengths in audio blocks. The probes use separate offline contexts.
 
 ```sh
 node scripts/mars-audio.mjs index.html Doom 830 300
@@ -350,12 +350,12 @@ All 14 local cartridges passed cold boot, reset and a snapshot immediately after
 
 The preview and single-file build each restored the exact Sunset Gate image from a quick state and a numbered slot. The slot survived page reload and restored while paused and while playing. A simulated USB controller remap survived reload. Checks also covered switching to Genesis, corrupt slots, per-cartridge isolation and battery preservation. The [standby screenshot](console.png) matched both fresh captures at 1280 × 720. The [Genesis baseline](#milestone-0-measurements) reproduced the original 121-frame digest with zero late audio submissions in 600 updates.
 
-An isolated build with only the source, HTML, CSS, assets, dependencies, configuration and packaging script produced a byte-identical preview bundle and 253,288-byte standalone app. SHA-256 for the local HTML was `11fbdd1fc309a0d07e59bcc33c25b24fbe9d80d8fcdea3f40bff5318a552f1d8`.
+For the original release, an isolated build with only the source, HTML, CSS, assets, dependencies, configuration and packaging script produced a byte-identical preview bundle and 253,288-byte standalone app. SHA-256 for the local HTML was `11fbdd1fc309a0d07e59bcc33c25b24fbe9d80d8fcdea3f40bff5318a552f1d8`.
 
 In the development workspace, build first and run the following with local files and Playwright available. The second startup command looks for all three BIOS files in the supplied directory.
 
 ```sh
-npm run build:app
+npm run build
 node scripts/mars-startup.mjs 32x-roms
 node scripts/mars-startup.mjs 32x-roms bios
 node scripts/mars-replay.mjs 32x-roms

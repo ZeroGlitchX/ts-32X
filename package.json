@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "build:art": "node assets/build-art.js",
-    "build": "npm run build:preview",
-    "build:app": "npm run build:modules && node scripts/build-app.mjs",
+    "build": "npm run build:preview && node scripts/build-app.mjs",
+    "build:app": "npm run build",
     "build:modules": "tsc -p tsconfig.json",
     "build:preview": "npm run build:modules && esbuild dist/main.js --bundle --target=es2022 --format=iife --legal-comments=inline --outfile=dist/app.js",
     "compare-state": "npm run build && node scripts/compare-state.mjs",
