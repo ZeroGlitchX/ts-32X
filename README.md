@@ -60,6 +60,12 @@ npm run build
 
 Open [index.html](index.html) in a browser. Rebuild after changing the TypeScript source.
 
+### Standby artwork
+
+Edit the 320 × 224 [PNG master](assets/standby.png) and export [standby.webp](assets/standby.webp) at the same dimensions. You can choose your own compression in an image editor. For a lossless export, `npm run build:art` uses ImageMagick 7 with WebP support. It checks the dimensions and pixels before replacing the WebP.
+
+Reload `index.html` to see an edited WebP. The preview reads it directly and the local standalone packager embeds its bytes unchanged. Normal builds leave both assets untouched.
+
 ## Local files
 
 Keep your own cartridge dumps in `32x-roms/` and any firmware in `bios/`. No games or firmware are included. Git also ignores `scripts/`, `tests/`, dependencies and generated output.

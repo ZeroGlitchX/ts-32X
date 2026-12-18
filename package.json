@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:art": "node assets/build-art.js",
     "build": "npm run build:preview",
     "build:app": "npm run build:modules && node scripts/build-app.mjs",
     "build:modules": "tsc -p tsconfig.json",
