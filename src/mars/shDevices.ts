@@ -103,6 +103,18 @@ export class ShDevices {
         return this.cache.getUint16(last * 16 + (address & 15));
     }
 
+    /** Inspect the last fetch line without touching its replacement age. */
+    fetchOffset(pc: number) {
+        const line = this.lastFetch;
+        return line >= 0 && this.tags[line] === pc >>> 4 ? line * 16 + (pc & 15) : -1;
+    }
+
+    /** All fetches hit the same line. Only its final replacement age survives. */
+    repeatFetches(count: number) {
+        this.serial += count;
+        this.used[this.lastFetch] = this.serial;
+    }
+
     /** Return the byte offset of a hit, a complemented fill address on allocation, or undefined. */
     lookup(a: number, allocate: boolean, fetch = false) {
         const ccr = this.regs.getUint8(0x92);

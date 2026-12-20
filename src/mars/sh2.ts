@@ -73,6 +73,10 @@ export class Sh2 {
         this.vector = vector;
     }
 
+    get canCountDown() {
+        return this.branch === undefined && !this.blocked && !this.sleeping;
+    }
+
     private flag(set: boolean) { this.sr = (this.sr & ~T) | +set; }
     private get t() { return this.sr & T; }
 
@@ -117,7 +121,9 @@ export class Sh2 {
                 const opcode = this.bus.fetch16 ? this.bus.fetch16(pc) : this.bus.read(pc, 2, true);
                 this.pc = target ?? ((pc + 2) >>> 0);
                 this.instructions++;
-                cost = this.execute(opcode, pc, target !== undefined);
+                // Polling loops often pad a read with NOPs. Keep the actual
+                // fetch, slot, IRQ and cycle bookkeeping on every instruction.
+                cost = opcode === 0x0009 ? 1 : this.execute(opcode, pc, target !== undefined);
             } catch (cause) {
                 if (cause !== addressError) throw cause;
                 cost = this.enter(9, pc);
@@ -168,7 +174,6 @@ export class Sh2 {
             case 0x08: this.sr &= ~T; return 1;
             case 0x18: this.sr |= T; return 1;
             case 0x28: this.mach = this.macl = 0; return 1;
-            case 0x09: return 1;
             case 0x19: this.sr &= ~(M | Q | T); return 1;
             case 0x0b: return this.delay(this.pr);
             case 0x1b: this.sleeping = true; return 3;

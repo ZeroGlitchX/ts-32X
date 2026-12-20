@@ -2,9 +2,11 @@
 
 A browser emulator for the Sega 32X, built in TypeScript on the Genesis core from [ts-GEN](https://github.com/ZeroGlitchX/ts-GEN/tree/2b64feeb1752153ba51002d123eac0e107260354). The standalone build runs offline in a single HTML file with no WebAssembly or native emulator core.
 
-**[v1.0.0](https://github.com/ZeroGlitchX/ts-32X/releases/tag/v1.0.0)** supports Genesis and 32X cartridges with [save states](#saving-progress). The emulator combines [both video layers](docs/TECHNICAL.md#video-checks) and mixes [stereo PWM](docs/TECHNICAL.md#32x-audio) with Genesis sound. [Gameplay checks](docs/TECHNICAL.md#gameplay-checks) cover the portraits and wrestlers in WWF WrestleMania, the scrolling stage in Knuckles’ Chaotix, Doom’s first room, the first fight in Virtua Fighter and a race in Virtua Racing Deluxe. Demanding games can run below full speed. On 32X the browser slows audio playback along with the game, which lowers the pitch.
+**[v1.1.0](https://github.com/ZeroGlitchX/ts-32X/releases/tag/v1.1.0)** supports Genesis and 32X cartridges with [save states](#saving-progress). The emulator combines [both video layers](docs/TECHNICAL.md#video-checks) and mixes [stereo PWM](docs/TECHNICAL.md#32x-audio) with Genesis sound. [Gameplay checks](docs/TECHNICAL.md#gameplay-checks) cover the portraits and wrestlers in WWF WrestleMania, the scrolling stage in Knuckles’ Chaotix, Doom’s first room, the first fight in Virtua Fighter and a race in Virtua Racing Deluxe. Demanding games can run below full speed.
 
-[Milestones](docs/PLAN.md) · [Architecture and hardware manuals](docs/TECHNICAL.md) · [Gameplay performance](docs/TECHNICAL.md#milestone-4-measurements)
+This release speeds up common SH-2 loops and Genesis background drawing. It corrects FM synthesis for both cartridge types. When 32X games slow down, [audio stretching](docs/TECHNICAL.md#live-audio) keeps the pitch steady while the tempo follows the game. Brief audio stutters can still occur.
+
+[Milestones](docs/PLAN.md) · [Architecture and hardware manuals](docs/TECHNICAL.md) · [Performance baseline](docs/POTENTIAL_OPTIMIZATIONS.md#v110-performance-baseline)
 
 ![ts-32X with the canyon racing standby screen, six-button deck and emulator controls](docs/console.png)
 

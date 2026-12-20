@@ -4,6 +4,9 @@ import type { State } from "./state.js";
 // This is a sample-domain model. It does not simulate the multiplexed analog output.
 export const FM_TICKS = 144 * 7;
 const wave = Float64Array.from({ length: 1024 }, (_, i) => Math.sin(2 * Math.PI * i / 1024));
+// Operators return normalized samples here. The OPN2 feeds a signed 14-bit
+// result, shifted right once, into the carrier's 10-bit phase address.
+const modulationScale = 8192 / 2;
 const levels = Float64Array.from({ length: 2048 }, (_, i) => 2 ** (-i / 64));
 const lfoSteps = [108, 77, 71, 67, 62, 44, 8, 5];
 const vibrato = [0, 3.4, 6.7, 10, 14, 20, 40, 80].map(cents => 2 ** (cents / 1200) - 1);
@@ -103,7 +106,7 @@ class Operator {
         const env = this.inverted ? Math.max(0, 512 - this.attenuation) : this.attenuation;
         const volume = levels[Math.min(2047, env + this.level + (this.am ? am : 0)) | 0];
         const step = ((fnum << block) * 0.5 * pm + this.detune * (1 + (key >>> 2))) * this.multiple;
-        const index = Math.floor(this.phase / 1024 + 512 * input) & 1023;
+        const index = ((this.phase >>> 10) + Math.floor(modulationScale * input)) & 1023;
         this.phase = (this.phase + step + 1048576) % 1048576;
         return wave[index] * volume;
     }
@@ -142,7 +145,10 @@ class Channel {
         const am = amplitude * tremolo[(this.pan >>> 4) & 3];
         const ops = this.ops;
         const p = this.pitch;
-        const first = ops[0].output(special?.[0] ?? p, (this.previous + this.older) * this.feedback, pm, am);
+        // Keep the saved gain 2^(FB-8). Averaging the last two samples
+        // gives the feedback shift of 10-FB after modulation scaling.
+        const feedback = (this.previous + this.older) * 0.5 * this.feedback;
+        const first = ops[0].output(special?.[0] ?? p, feedback, pm, am);
         this.older = this.previous;
         this.previous = first;
         const alg = this.algorithm;

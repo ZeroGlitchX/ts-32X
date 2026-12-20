@@ -93,7 +93,9 @@ Each scanline starts at the **word offset** in the corresponding entry of the di
 | Direct color | One color word per pixel. Reuse rows when the picture would exceed one bank. |
 | Run length | The low byte indexes the palette. The high byte plus one gives the run length. Clip the last run to the line. |
 
-[Genesis Mode 5](../src/mode5.ts) outputs a coverage mask for the add-on alongside the final RGB pixels. A backdrop and an opaque tile can have identical RGB values. Only the opaque tile competes with 32X pixels. On an opaque Genesis dot, the 32X wins when the global PRI bit and the color’s high bit differ. Otherwise the Genesis dot wins. On a backdrop dot, any active 32X color wins, including palette entry zero. See [Sega’s priority diagram](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=48).
+[Genesis Mode 5](../src/mode5.ts) decodes each visible section of an eight-pixel tile row from a single big-endian 32-bit read. A mid-tile change in vertical scrolling starts a fresh lookup at the 16-pixel column boundary. Plane B fills one 320-byte line buffer. Plane A and the window share another. Both carry the priority bit even for transparent colors. The buffers are rebuilt on each enabled line, so VRAM changes and restored states need no cache invalidation. See the [Mode 5 measurements](POTENTIAL_OPTIMIZATIONS.md#milestone-64-mode-5-tile-rows).
+
+The Genesis renderer outputs a coverage mask for the add-on alongside the final RGB pixels. A backdrop and an opaque tile can have identical RGB values. Only the opaque tile competes with 32X pixels. On an opaque Genesis dot, the 32X wins when the global PRI bit and the color’s high bit differ. Otherwise the Genesis dot wins. On a backdrop dot, any active 32X color wins, including palette entry zero. See [Sega’s priority diagram](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf#page=48).
 
 ### Beam and interrupts
 
@@ -172,7 +174,11 @@ The [Genesis timing code](../src/videoTiming.ts) expresses active transfer slots
 
 The current machine derives master ticks from the 68000 clock. One 68000 cycle takes seven master ticks and one Z80 cycle takes fifteen. [Region selection](../src/region.ts) supplies the master frequency and line count.
 
-The [Renesas SH-1/SH-2/SH-DSP Software Manual](https://www.renesas.com/en/document/mas/sh-1sh-2sh-dsp-software-manual) is the reference for the integer instruction set, delay slots, status flags and exception handling. The interpreter counts core clocks separately from external waits. The scheduler runs each SH-2 at three clocks per seven Genesis master ticks. It derives deadlines from absolute time and carries instruction overshoot forward. The next ready CPU runs first, with the master winning ties. A held processor accrues no work.
+The [Renesas SH-1/SH-2/SH-DSP Software Manual](https://www.renesas.com/en/document/mas/sh-1sh-2sh-dsp-software-manual) is the reference for the integer instruction set, delay slots, status flags and exception handling. The interpreter counts core clocks separately from external waits. The scheduler runs each SH-2 at three clocks per seven Genesis master ticks. It derives deadlines from absolute time and carries instruction overshoot forward. Ordinary execution selects the next ready CPU, with the master winning ties. A held processor accrues no work.
+
+The [scheduler](../src/mars/processors.ts) can calculate part of a register countdown when all instructions hit the same private cache line and no interrupt or DMA needs service. It leaves the final iteration to the interpreter. The other processor runs one instruction or DMA grant at a time, and each step can shorten the PWM deadline. A shared read always runs through the bus decoder. See the [countdown conditions](POTENTIAL_OPTIMIZATIONS.md#what-qualifies).
+
+The [interrupt sampler](POTENTIAL_OPTIMIZATIONS.md#interrupts-and-shared-reads) reuses the CPU’s last level and vector until a source changes. Internal timers, DMA interrupts and division interrupts still require checks on every step while enabled. A restored CPU preserves its saved pins and recalculates them on its next step. No additional state enters the snapshot.
 
 A shared reservation charges one slot per 16-bit external transfer, including cache fills. Communication accesses are visible at instruction boundaries. This approximates contention between the two SH-2s. It leaves pipeline stalls, individual ROM and SDRAM wait states, and exact arbitration with the 68000 for later timing tests.
 
@@ -267,9 +273,31 @@ Only Doom met the 16.7 ms NTSC frame budget in this sample. The intermediate Vir
 
 [Peripheral enables](../src/mars/shDevices.ts) refresh on relevant register writes, DMA completion, address errors and reset. External interrupts are still checked on every step. [DMUL and MAC](../src/mars/sh2.ts) preserve carries and saturation against a BigInt reference over 12,000 input pairs. The [fetch shortcut](../src/mars/processors.ts) checks the live tag, updates replacement order and retains big-endian reads. Tests cover eviction by data reads, purge, way changes and reset.
 
-The final build matched the unoptimized PWM reference across all 3,982 frames of the three [gameplay replays](#gameplay-checks). Checks compared hashes of every frame and audio block, SH-2 exception and interrupt traces including clock and PC, and final registers, SDRAM and communication bytes. Experimental 16- and 32-cycle slices both changed the interrupt trace and audio by frame 22 in Virtua Fighter, even though the video still matched. The scheduler continues to choose a processor after each instruction.
+The Milestone 4 build matched the unoptimized PWM reference across all 3,982 frames of the three [gameplay replays](#gameplay-checks). Checks compared hashes of every frame and audio block, SH-2 exception and interrupt traces including clock and PC, and final registers, SDRAM and communication bytes. Experimental 16- and 32-cycle slices both changed the interrupt trace and audio by frame 22 in Virtua Fighter, even though the video still matched. Milestone 4 retained instruction-by-instruction scheduling. The [Milestone 6.2 comparison](POTENTIAL_OPTIMIZATIONS.md#milestone-62-sh-2-interrupts-and-polling) covers later changes.
 
-**Live audio.** The [browser](../src/browser.ts) estimates how many seconds of 32X sound the emulator produces per second of Web Audio time. It smooths playback rate changes and corrects for queue depth. Games running below real time play at a lower pitch. The emulated clock, sample stream and Genesis-only playback rate stay unchanged.
+### Live audio
+
+The [browser](../src/browser.ts) measures how much 32X audio the mixer produces per second of Web Audio time. It smooths that estimate and corrects for the amount already queued. Through Milestone 6.4 the browser adjusted the Web Audio playback rate directly. In one Big Forest race that rate had a median of 0.890, which lowered a 440 Hz note to about 392 Hz even with a healthy queue.
+
+The current build plays every buffer at its original sample rate. When the 32X falls behind, [AudioStretch](../src/audioStretch.ts) finds a nearby segment with a similar waveform on both channels and crossfades into it for up to 6 ms. Each splice ends at the original block boundary in the input. Corrections carry across callbacks to limit drift. Full-speed blocks pass through unchanged. Pausing, resetting or changing cartridges discards the history. Only the browser holds this extra audio. It never enters save states or changes the game clock.
+
+This keeps steady notes close to their original pitch. Tempo and the timing of sound effects still follow the game. At large slowdowns, short repetitions can be audible, especially on percussion. Genesis-only playback bypasses the stretcher.
+
+**FM synthesis.** The shared [YM2612](../src/ym2612.ts) now scales operator modulation to 4,096 phase steps per normalized unit, up from 512. This corresponds to a signed 14-bit operator result shifted right once before the 10-bit phase lookup. Feedback uses the previous two samples with a separate shift of `10 - FB` when enabled. See [Nuked OPN2](https://github.com/nukeykt/Nuked-OPN2/blob/master/ym3438.c) and [ymfm](https://github.com/aaronsgiles/ymfm/blob/main/src/ymfm_fm.ipp). This changes the tone of modulated instruments for both cartridge types. Envelope and analog output modeling remain approximate.
+
+**Verification.** In the local development workspace, `node scripts/mars-reference.mjs fm` compares video, processor timing, sample counts and ordered interrupt and exception entries against v1.0.0. It also checks a separate digest covering the corrected audio and states. The `check` and `quick` commands use the [v1.1.0 reference](POTENTIAL_OPTIMIZATIONS.md#v110-performance-baseline) for future comparisons. Across 3,982 gameplay frames and 1,200 mid-frame replay frames, 3,117 audio blocks changed. The other frame checks matched. All ten v1.0.0 saves loaded and re-saved byte for byte and produced repeatable results over 120 subsequent frames each. The save format is unchanged.
+
+**Live check after Milestone 6.4.** One offline Chrome run per game measured the single-file player. The probe estimates game speed from the time passed to each emulation update, since the stretched buffer length now includes extra samples. The playback rate column measures the multiplier on each Web Audio source. Neither metric measures speaker output.
+
+| Game | Blocks | Game speed | Canvas FPS | Playback rate | Late / overlap / restart |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Virtua Racing Deluxe, Big Forest | 360 | 86.2% | 50.68 | 1.000 | 0 / 0 / 0 |
+| Virtua Fighter | 240 | 82.7% | 48.48 | 1.000 | 0 / 0 / 0 |
+| Doom | 240 | 99.9% | 59.97 | 1.000 | 0 / 0 / 0 |
+
+At a simulated 89% game speed, a 440 Hz test tone measured 440.2 Hz and a 65 Hz tone measured 65.2 Hz over about three seconds of input at 48 kHz. These are zero-crossing estimates. They do not establish a hardware match for music or engine effects.
+
+**Original Milestone 4 measurements**
 
 | Offline browser check | Measured blocks | Median playback rate | Late blocks |
 | --- | ---: | ---: | ---: |
@@ -284,6 +312,7 @@ To repeat the live checks in the development workspace, build both pages with `n
 ```sh
 node scripts/mars-audio.mjs index.html Doom 830 300
 node scripts/mars-audio.mjs dist/ts-32X.html "Virtua Fighter" 960 240
+node scripts/mars-audio.mjs dist/ts-32X.html "Virtua Racing Deluxe" 1500 360
 node scripts/mars-saves.mjs
 ```
 

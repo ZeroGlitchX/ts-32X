@@ -1,5 +1,6 @@
 /** Paces the emulator and presents video and stereo audio in the browser. */
 import { LINE_TICKS } from "./videoTiming.js";
+import { AudioStretch } from "./audioStretch.js";
 import type { Genesis } from "./genesis.js";
 import type { VideoFrame } from "./vdp.js";
 
@@ -9,6 +10,7 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
     let animation: number | undefined;
     let audio: AudioContext | undefined;
     let gain: GainNode | undefined;
+    let stretch: AudioStretch | undefined;
     let level = 0, queuedUntil = 0;
     let lastBlock = 0, produced = 0, elapsedAudio = 0, rate = 1;
     const playing = new Set<AudioBufferSourceNode>();
@@ -32,13 +34,13 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
             source.disconnect();
         }
         playing.clear();
+        stretch = undefined;
         queuedUntil = lastBlock = produced = elapsedAudio = 0;
         rate = 1;
     }
 
-    // On slow hosts, a fixed playback rate consumes blocks before the next frame is ready.
-    // Follow sustained 32X speed, using queue depth to correct drift without changing guest time.
-    function playbackRate(now: number, duration: number) {
+    // Estimate guest speed from unstretched sound. Correct queue drift without changing pitch.
+    function playbackSpeed(now: number, duration: number) {
         const gap = lastBlock ? now - lastBlock : 0;
         lastBlock = now;
         if (gap <= 0 || gap > 0.12) {
@@ -62,7 +64,14 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
         if (!samples.length || audio?.state !== "running" || !gain) return;
         const now = audio.currentTime;
         if (queuedUntil > now + 0.15) flush();
-        if (queuedUntil < now + 0.003) queuedUntil = now + (adapt ? 0.065 : 0.045);
+        if (queuedUntil < now + 0.003) {
+            queuedUntil = now + (adapt ? 0.065 : 0.045);
+            stretch = undefined;
+        }
+        if (adapt) {
+            stretch ??= new AudioStretch(sampleRate);
+            samples = stretch.process(samples, playbackSpeed(now, samples.length / (2 * sampleRate)));
+        }
         const block = audio.createBuffer(2, samples.length / 2, sampleRate);
         const left = block.getChannelData(0), right = block.getChannelData(1);
         for (let i = 0; i < left.length; i++) {
@@ -71,12 +80,11 @@ export function createBrowserHost(display: HTMLCanvasElement, onFault: (cause: u
         }
         const source = audio.createBufferSource();
         source.buffer = block;
-        if (adapt) source.playbackRate.value = playbackRate(now, block.duration);
         source.connect(gain);
         source.onended = () => playing.delete(source);
         playing.add(source);
         source.start(queuedUntil);
-        queuedUntil += block.duration / source.playbackRate.value;
+        queuedUntil += block.duration;
     }
 
     const draw = (frame?: VideoFrame) => {

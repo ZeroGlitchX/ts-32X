@@ -14,29 +14,54 @@ const highlight = levels.subarray(7);
 /** One Mode 5 scanline. Index zero in every palette is transparent. */
 export class Mode5 {
     private readonly objects = new Uint8Array(320);
+    private readonly front = new Uint8Array(320);
+    private readonly back = new Uint8Array(320);
+    private readonly vram: DataView;
     private tileShift = 3; // Y bits within an 8×8 or 8×16 pattern
     private readonly maskNext = [false, false];
 
-    constructor(private readonly vram: Uint8Array, private readonly cram: Uint16Array,
-        private readonly vsram: Uint16Array, private readonly reg: Uint8Array) {}
-
-    private word(address: number): number {
-        return (this.vram[address & 0xffff] << 8) | this.vram[(address + 1) & 0xffff];
+    constructor(vram: Uint8Array, private readonly cram: Uint16Array,
+        private readonly vsram: Uint16Array, private readonly reg: Uint8Array) {
+        this.vram = new DataView(vram.buffer, vram.byteOffset, vram.byteLength);
     }
 
-    // Composite indices use bit 6 for priority and bits 5..0 for palette and color.
-    private pixel(attr: number, x: number, y: number): number {
+    private word(address: number): number {
+        // Table and scroll entries are word-aligned and wrap in 64 KiB.
+        return this.vram.getUint16(address & 0xffff);
+    }
+
+    private patternRow(attr: number, y: number): number {
         const row = y & ((1 << this.tileShift) - 1);
-        const address = ((attr << (this.tileShift + 2)) & 0xffff) | (row << 2) | ((x & 7) >>> 1);
-        const byte = this.vram[address];
+        return ((attr << (this.tileShift + 2)) & 0xffff) | (row << 2);
+    }
+
+    private spritePixel(attr: number, x: number, y: number): number {
+        const byte = this.vram.getUint8(this.patternRow(attr, y) | ((x & 7) >>> 1));
         const color = x & 1 ? byte & 15 : byte >>> 4;
-        // Transparent plane pixels still contribute their priority to lighting.
         return color | ((attr >>> 9) & 0x70);
     }
 
-    private tile(base: number, stride: number, x: number, y: number): number {
-        const attr = this.word(base + 2 * ((y >>> this.tileShift) * stride + (x >>> 3)));
-        return this.pixel(attr, attr & 0x800 ? ~x : x, attr & 0x1000 ? ~y : y);
+    /** Decode a run from plane A (0), B (1) or the unscrolled window. */
+    private plane(dest: Uint8Array, start: number, end: number, base: number, stride: number,
+        y: number, scrollX: number, maskY: number, layer?: 0 | 1) {
+        const shift = this.tileShift, maskX = stride * 8 - 1;
+        const columns = layer !== undefined && (this.reg[11] & 4);
+        for (let x = start; x < end;) {
+            const sx = (x - scrollX) & maskX;
+            const col = columns ? (x >>> 4) * 2 : 0;
+            const sy = layer === undefined ? y : (y + this.vsram[col + layer]) & maskY;
+            const attr = this.word(base + 2 * ((sy >>> shift) * stride + (sx >>> 3)));
+            const row = this.patternRow(attr, attr & 0x1000 ? ~sy : sy);
+            const bits = this.vram.getUint32(row);
+            // Preserve priority even for color zero, which still affects lighting.
+            const palette = (attr >>> 9) & 0x70;
+            // A fine scroll can split a tile at a vertical scroll boundary.
+            let stop = Math.min(end, x + 8 - (sx & 7));
+            if (columns) stop = Math.min(stop, (x | 15) + 1);
+            const step = attr & 0x800 ? 4 : -4;
+            let bit = ((attr & 0x800 ? sx : ~sx) & 7) * 4;
+            for (; x < stop; x++, bit += step) dest[x] = palette | ((bits >>> bit) & 15);
+        }
     }
 
     private sprites(y: number, width: Width, field: number): number {
@@ -69,7 +94,7 @@ export class Mode5 {
                     const sx = attr & 0x800 ? w - 1 - dx : dx;
                     // Object tiles are column-major, including flipped multi-cell objects.
                     const tile = (sx >>> 3) * rows + (sy >>> this.tileShift);
-                    const value = this.pixel((attr & 0xe000) | ((attr + tile) & 2047), sx, sy);
+                    const value = this.spritePixel((attr & 0xe000) | ((attr + tile) & 2047), sx, sy);
                     if (!(value & 15)) continue;
                     if (this.objects[column]) flags |= 0x20;
                     else this.objects[column] = value;
@@ -91,27 +116,31 @@ export class Mode5 {
         if (!enabled || line === 0) this.maskNext[field ?? 0] = false;
         const flags = enabled ? this.sprites(y, width, field ?? 0) : 0;
         const shading = !!(r[12] & 8);
-        const stride = sizes[r[16] & 3];
-        const maskX = stride * 8 - 1;
-        const maskY = (sizes[r[16] >>> 4 & 3] << this.tileShift) - 1;
-        const planeA = (r[2] & 0x38) << 10, planeB = (r[4] & 7) << 13;
-        const window = (r[3] & (width === 320 ? 0x3c : 0x3e)) << 10;
-        const winY = (line < (r[18] & 31) * 8) !== !!(r[18] & 0x80);
-        const winX = (r[17] & 31) * 16;
-        const scrollLine = line & [0, 7, 0xf8, 0xff][r[11] & 3];
-        const scroll = ((r[13] & 63) << 10) + scrollLine * 4;
-        const ax = this.word(scroll), bx = this.word(scroll + 2);
+        if (enabled) {
+            const stride = sizes[r[16] & 3];
+            const maskY = (sizes[r[16] >>> 4 & 3] << this.tileShift) - 1;
+            const planeA = (r[2] & 0x38) << 10, planeB = (r[4] & 7) << 13;
+            const window = (r[3] & (width === 320 ? 0x3c : 0x3e)) << 10;
+            const winY = (line < (r[18] & 31) * 8) !== !!(r[18] & 0x80);
+            const winX = (r[17] & 31) * 16;
+            const scrollLine = line & [0, 7, 0xf8, 0xff][r[11] & 3];
+            const scroll = ((r[13] & 63) << 10) + scrollLine * 4;
+            this.plane(this.back, 0, width, planeB, stride, y, this.word(scroll + 2), maskY, 1);
+            // A vertical match gives the window the whole line.
+            const right = !winY && !!(r[17] & 0x80);
+            const split = winY ? width : Math.min(width, winX);
+            this.plane(this.front, right ? 0 : split, right ? split : width,
+                planeA, stride, y, this.word(scroll), maskY, 0);
+            this.plane(this.front, right ? split : 0, right ? width : split,
+                window, width === 320 ? 64 : 32, y, 0, 0);
+        }
         let at = y * pitch * 4;
         for (let x = 0; x < width; x++) {
             let index = r[7] & 63;
             let covered = false;
             let ramp = normal;
             if (enabled) {
-                const col = r[11] & 4 ? (x >>> 4) * 2 : 0;
-                const b = this.tile(planeB, stride, (x - bx) & maskX, (y + this.vsram[col + 1]) & maskY);
-                const inWindow = winY || (x < winX) !== !!(r[17] & 0x80);
-                const a = inWindow ? this.tile(window, width === 320 ? 64 : 32, x, y) :
-                    this.tile(planeA, stride, (x - ax) & maskX, (y + this.vsram[col]) & maskY);
+                const a = this.front[x], b = this.back[x];
                 // Only opaque pixels compete for depth. Both tile priority bits set the light level.
                 const back = b & 15 ? b : 0;
                 const bg = (a & 15) && ((a & PRIORITY) || !(back & PRIORITY)) ? a : back;

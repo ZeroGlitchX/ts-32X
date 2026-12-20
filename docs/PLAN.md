@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Technical notes and references](TECHNICAL.md)
 
-**Milestones 0–5 complete.** [Version 1.0.0](https://github.com/ZeroGlitchX/ts-32X/releases/tag/v1.0.0) packages the TypeScript emulator as a single offline HTML file. Combined Sega CD and 32X titles are outside this release.
+**[Version 1.1.0](https://github.com/ZeroGlitchX/ts-32X/releases/tag/v1.1.0) is the [performance baseline](POTENTIAL_OPTIMIZATIONS.md#v110-performance-baseline).** The single-file player includes the SH-2 and Mode 5 improvements through Milestone 6.4, along with corrected FM synthesis and pitch-preserving audio. Combined Sega CD and 32X titles are outside this release.
 
 ## 0. Console and performance baseline
 
@@ -64,7 +64,55 @@
 
 **Verified** — [Ten 120-frame replays](TECHNICAL.md#32x-snapshots) matched after load. All 14 local games passed [startup, reset and restore](TECHNICAL.md#region-and-startup-checks) with both built-in startup and the US BIOS set. Sangokushi IV selected NTSC-J. [Knuckles’ Chaotix](TECHNICAL.md#gameplay-checks) showed both video layers in the preview and standalone builds. A clean build reproduced the [one-page app](TECHNICAL.md#offline-release-checks) without cartridges, firmware, test data or player saves.
 
+## 6.0. Performance baseline
+
+- [x] Compile the tagged release and the working sources separately. Keep the release checkpoints fixed across experiments.
+- [x] Compare 3,982 frames starting at the SH-2 handshake. Check RGBA, stereo PCM, ordered exceptions and interrupts, processor clocks, PCs and final state.
+- [x] Check ten mid-frame saves against the release. Verify immediate re-save and another 120 frames per cartridge.
+- [x] Measure duplicate controls in offline Chrome. Record individual medians and p95s, then check the standalone player with Canvas 2D and Web Audio active.
+
+**Verified** — The [Milestone 6.0 results](POTENTIAL_OPTIMIZATIONS.md#milestone-60-performance-baseline) document the original v1.0.0 comparison. The full suite passed 228 tests. Deliberate changes to expected video, audio, event and timing records each failed on the intended frame.
+
+## 6.1. SH-2 countdown loops
+
+- [x] Test a guarded implementation of register countdowns on both Virtua games. Keep the ordinary interpreter as the reference and use Doom as a control.
+- [x] Preserve observable instruction ordering, cache replacement, bus reservations, interrupts and PWM deadlines. Retain the current save format.
+- [x] Repeat the complete 6.0 comparison. Require reproducible gains beyond the variation between identical controls before adoption.
+
+**Tested and deferred at 6.1.** The [countdown experiment](POTENTIAL_OPTIMIZATIONS.md#milestone-61-sh-2-countdown-loops) matched all replay and save checks. Both Virtua games improved their median frame times. Only Virtua Racing Deluxe consistently improved the slowest frames. Milestone 6.2 retested this change in combination with interrupt and polling work.
+
+## 6.2. SH-2 interrupts and polling
+
+- [x] Measure interrupt priority changes and repeated shared reads. Keep every read on its original instruction boundary.
+- [x] Test command writes, masks, acknowledgements, internal sources, branch slots and restore between a write and the next instruction.
+- [x] Compare 6.1 alone, 6.2 alone and both together with identical release controls. Repeat gameplay, save and standalone audio checks.
+
+**Verified and included in v1.1.0.** The [combined build](POTENTIAL_OPTIMIZATIONS.md#milestone-62-sh-2-interrupts-and-polling) improved typical and slow frames in both Virtua games against the release and kept Doom within budget. All 238 tests passed. Both Virtua games still exceeded the NTSC budget on the test host.
+
+## 6.3. SH-2 cartridge fetches
+
+- [x] Profile the combined build and count opcode fetches by memory region.
+- [x] Test direct reads below the save window while preserving bus reservations, entry tracking, cache behavior and open bus.
+- [x] Compare with two identical 6.2 controls, replay ten cartridges and check standalone audio.
+
+**Tested and deferred.** See the [cartridge fetch comparison](POTENTIAL_OPTIMIZATIONS.md#milestone-63-sh-2-cartridge-fetches). Doom used 4.7% less core time per frame at the median and already ran at full speed. Virtua Racing Deluxe showed no clear change. Virtua Fighter ran slightly slower in both standalone comparisons. The prototype and four regression tests remain available locally.
+
+## 6.4. Mode 5 tile rows
+
+- [x] Measure Genesis plane rendering and decode one visible tile row at a time.
+- [x] Check scrolling, window boundaries, interlace, transparency and lighting. Compare host pixels and coverage before the 32X overlay.
+- [x] Repeat release replays, six Chrome launches against duplicate 6.2 controls and standalone playback in both orders for the Virtua games.
+
+**Included in v1.1.0.** The new renderer drew the same pixels faster in all 33 paired groups. Doom’s median core time improved by 0.20 ms. Whole-game results in both Virtua titles stayed within normal variation. See the [Mode 5 comparison](POTENTIAL_OPTIMIZATIONS.md#milestone-64-mode-5-tile-rows).
+
+## v1.1.0 release baseline
+
+- [x] Preserve pitch during slow 32X playback and correct FM modulation and feedback for both cartridge types.
+- [x] Check 5,182 frames against v1.0.0 for video, timing, sample counts and ordered processor events. Verify all ten mid-frame saves and retain the existing save format.
+- [x] Test the single-file player in offline Chrome with Doom, Virtua Fighter and Virtua Racing Deluxe. See [live audio measurements](TECHNICAL.md#live-audio).
+
 ### Future checks
 
+- Use v1.1.0 as the control for future optimizations. Keep the v1.0.0 reference for historical comparisons.
+- Trace occasional audio stutter during longer races and fights. Compare frame time, queue depth and audio transitions at the same instant.
 - Verify Japanese and European BIOS sets when local dumps are available.
-- Revisit slower games, especially the two Virtua titles, when further profiling is useful. Keep the existing replay and timing checks as the baseline.

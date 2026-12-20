@@ -39,14 +39,23 @@ export class ShPair {
 
     sync(tick: number) {
         // Use absolute time so sub-instruction sync points never lose fractional clocks.
-        const until = Math.floor(tick * 3 / 7), pwm = this.adapter.pwm;
+        const until = Math.floor(tick * 3 / 7);
+        const { master, slave } = this;
+        // Only cached SDRAM (256 KiB) can hit this path. A taken DT/BF takes four clocks.
+        if ((slave.cpu.pc >>> 18) === (RAM >>> 18) && until - slave.next >= 4) slave.countDown(master, until);
+        if ((master.cpu.pc >>> 18) === (RAM >>> 18) && until - master.next >= 4) master.countDown(slave, until);
+        this.interleave(until);
+    }
+
+    private interleave(until: number) {
+        const { master, slave } = this, pwm = this.adapter.pwm;
         while (true) {
-            const side = this.master.next <= this.slave.next ? this.master : this.slave;
+            const side = master.next <= slave.next ? master : slave;
             // A control write in either CPU can move the next sample inside this slice.
             if (pwm.next <= until && pwm.next <= side.next) {
                 if (pwm.advance()) {
-                    this.master.signal(PWM_INT);
-                    this.slave.signal(PWM_INT);
+                    master.signal(PWM_INT);
+                    slave.signal(PWM_INT);
                 }
                 continue;
             }
@@ -72,6 +81,7 @@ class ShSide implements ShBus {
     entry?: number;
     private mask = 0;
     private pending = 0;
+    private irqDirty = true;
     private cost = 0;
 
     constructor(private readonly pair: ShPair, readonly slave: boolean, firmware?: Uint8Array) {
@@ -88,27 +98,107 @@ class ShSide implements ShBus {
         this.cost = s.int(this.cost);
         this.cpu.syncState(s);
         this.devices.syncState(s);
+        if (s.loading) this.irqDirty = true;
     }
 
     reset(start: number) {
         this.next = start;
         this.entry = undefined;
         this.waits = this.pending = this.mask = this.cost = 0;
+        this.irqDirty = true;
         this.devices.reset(start, this.slave);
         this.cpu.reset();
     }
 
     signal(irq: number) {
-        this.pending |= irq & this.mask;
+        const request = irq & this.mask;
+        if (request) {
+            this.pending |= request;
+            this.irqDirty = true;
+        }
+    }
+
+    commandChanged() {
+        this.irqDirty = true;
+    }
+
+    private acknowledge(irq: number) {
+        this.pending &= ~irq;
+        this.irqDirty = true;
+    }
+
+    /** Run a private, cached [NOP,] DT Rn, BF loop up to the next observable event. */
+    countDown(peer: ShSide, until: number) {
+        const cpu = this.cpu, d = this.devices, pc = cpu.pc;
+        if (pc & 1) return;
+        const at = d.fetchOffset(pc);
+        if (at < 0) return;
+        // A host slice can start at any of the three instructions. Inspect only
+        // this line, which need not agree with the backing SDRAM or the other CPU.
+        const op = d.cache.getUint16(at);
+        let dt = at;
+        if (op === 0x0009) dt += 2;
+        else if ((op & 0xfffe) === 0x8bfc && !(cpu.sr & 1)) dt -= 2;
+        else if ((op & 0xf0ff) !== 0x4010) return;
+        if ((dt & 15) === 14 || (dt >>> 4) !== (at >>> 4)) return;
+        const dec = d.cache.getUint16(dt), branch = d.cache.getUint16(dt + 2);
+        if ((dec & 0xf0ff) !== 0x4010) return;
+        const padded = branch === 0x8bfc; // BF -4 targets NOP. BF -3 targets DT.
+        if (padded) {
+            if (!(dt & 15) || d.cache.getUint16(dt - 2) !== 9) return;
+        } else if (branch !== 0x8bfd || at < dt) return;
+        if (!cpu.canCountDown || d.internalIrqs || d.dmaActive || this.pending ||
+            ((this.mask & 2) && this.adapter.command(this.slave)) || this.adapter.onCommunicationWrite) return;
+
+        // One clock per NOP and DT, three for a taken BF. Leave the exit to the interpreter.
+        const n = (dec >>> 8) & 15, length = padded ? 3 : 2, period = length + 2;
+        const phase = (at - dt) / 2 + (padded ? 1 : 0);
+        // At BF the current iteration has already decremented Rn. A starting
+        // value of zero wraps on DT, so it always goes through the interpreter.
+        const afterDT = +(at > dt);
+        const end = Math.min(until, this.next + (cpu.r[n] - 1 + afterDT) * period - phase);
+        if (end <= this.next) return;
+
+        // Only the peer can use the bus here. Recheck PWM after every peer instruction,
+        // including a write which shortens the period or enables a stopped channel.
+        const pwm = this.adapter.pwm;
+        while (peer.next < end && peer.next < pwm.next) peer.step();
+        const ticks = Math.min(end, pwm.next) - this.next;
+        if (ticks <= 0) return;
+
+        // Count a BF as soon as its first clock is issued. Its two remaining
+        // clocks can cross the deadline. Tail is the next instruction's index.
+        const loops = Math.floor((phase + ticks + 2) / period);
+        const tail = Math.max(0, phase + ticks - loops * period);
+        const count = loops * length + tail - phase;
+        const clocks = count + loops * 2;
+        const decrements = loops + +(tail === length - 1) - afterDT;
+        cpu.r[n] -= decrements;
+        if (decrements) cpu.sr &= ~1;
+        cpu.pc += (tail - phase) * 2;
+        cpu.setIRQ(0, 64);
+        cpu.cycles += clocks;
+        cpu.instructions += count;
+        d.repeatFetches(count);
+        this.cost = 0;
+        this.next += clocks;
+    }
+
+    private sampleIRQ() {
+        const command = (this.mask & 2) && this.adapter.command(this.slave);
+        const level = this.pending & V_INT ? 12 : this.pending & H_INT ? 10 : command ? 8 :
+            this.pending & PWM_INT ? 6 : 0;
+        // Internal sources can change with the clock. Recheck once after the
+        // last one turns off to replace its level and vector, even at level 0.
+        this.irqDirty = this.devices.internalIrqs;
+        if (this.irqDirty) this.devices.interrupt(this.cpu, level, this.next);
+        else this.cpu.setIRQ(level, 64 + (level >>> 1));
     }
 
     step() {
         this.cost = 0;
-        const command = (this.mask & 2) && this.adapter.command(this.slave);
-        const level = this.pending & V_INT ? 12 : this.pending & H_INT ? 10 : command ? 8 :
-            this.pending & PWM_INT ? 6 : 0;
-        if (this.devices.internalIrqs) this.devices.interrupt(this.cpu, level, this.next);
-        else this.cpu.setIRQ(level, 64 + (level >>> 1));
+        // Reuse the sampled pins only. Sh2.step still tests SR and delay slots.
+        if (this.irqDirty || this.devices.internalIrqs) this.sampleIRQ();
         const clocks = this.devices.dmaActive && this.devices.dma(this, this.adapter) ? 1 : this.cpu.step();
         this.waits += this.cost;
         this.next += clocks + this.cost;
@@ -234,6 +324,7 @@ class ShSide implements ShBus {
         if ((a & ~1) === 0x4000) {
             if (size === 2 || a & 1) {
                 this.mask = value & 15;
+                this.irqDirty = true;
                 this.adapter.video.hDuringBlank = !!(value & 0x80);
             }
             if (size === 2 || !(a & 1)) this.adapter.setVideoOwner(!!(value & (size === 1 ? 0x80 : 0x8000)));
@@ -243,9 +334,9 @@ class ShSide implements ShBus {
             this.adapter.pwm.write(a - 0x4030, size === 1 ? 8 : 16, value, this.next, true);
             return;
         }
-        if ((a & ~1) === 0x401c) this.pending &= ~PWM_INT;
-        if ((a & ~1) === 0x4016) this.pending &= ~V_INT;
-        if ((a & ~1) === 0x4018) this.pending &= ~H_INT;
+        if ((a & ~1) === 0x401c) this.acknowledge(PWM_INT);
+        if ((a & ~1) === 0x4016) this.acknowledge(V_INT);
+        if ((a & ~1) === 0x4018) this.acknowledge(H_INT);
         if ((a & ~1) === 0x401a) this.adapter.clearCommand(this.slave);
         const video = this.video(a);
         if (video !== undefined && !this.adapter.hostVideo) {

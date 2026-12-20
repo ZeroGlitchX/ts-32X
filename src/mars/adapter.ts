@@ -174,6 +174,7 @@ export class MarsAdapter implements BootMemory {
 
     clearCommand(slave: boolean) {
         this.system.setUint16(2, this.system.getUint16(2) & ~(slave ? 2 : 1));
+        (slave ? this.processors.slave : this.processors.master).commandChanged();
     }
 
     setVideoOwner(sh: boolean) {
@@ -250,6 +251,10 @@ export class MarsAdapter implements BootMemory {
             // REN is read-only. Once selected, keep the adapter mapped until power-off.
             const fixed = reg === 0 ? REN | (previous & ADEN) : 0;
             this.system.setUint16(reg, fixed | (next & REGISTER_MASKS[reg / 2]));
+            if (reg === 2) {
+                if ((previous ^ next) & 1) this.processors.master.commandChanged();
+                if ((previous ^ next) & 2) this.processors.slave.commandChanged();
+            }
             // An explicit stop discards partial data. Automatic completion leaves it for the SH-2.
             if (reg === DREQ && (width === 16 || offset & 1) && !(next & CPU_WRITE)) {
                 this.fifoHead = this.fifoCount = this.fifoHigh = 0;
